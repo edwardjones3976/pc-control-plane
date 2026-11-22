@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="pc-control-plane" content="cockpit">
     <title>PC Control Plane</title>
     <link rel="stylesheet" href="/styles.css">
   </head>
@@ -30,7 +31,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v5"/><path d="M5 14v-3a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v3"/><rect x="3" y="14" width="4" height="4" rx="1"/><rect x="10" y="14" width="4" height="4" rx="1"/><rect x="17" y="14" width="4" height="4" rx="1"/></svg>
             System Map
           </button>
-
+          <!-- [[Claude | Claude Sonnet 5 | 2026-08-13 06:25 UTC | change]] The Performance
+               Lab subpage (frame delivery, GPU thieves, interruptions/eco-cage, Hz/VRAM/drive
+               checks, interrupt shepherding) shipped with no way to reach it from here — it
+               only worked if you already knew the /lab URL. Linking it in. -->
           <a id="labLink" class="system-map-button" href="/lab" title="Open the Performance Lab: frame delivery, GPU thieves, interruptions, Hz/VRAM/drive checks, interrupt shepherding.">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2v6.34L3.6 18a2 2 0 0 0 1.75 3h13.3a2 2 0 0 0 1.75-3L14.5 8.34V2"/><path d="M9 2h6"/><path d="M7.5 15h9"/></svg>
             Performance Lab
@@ -61,6 +65,12 @@
               <span class="muted-label">Since</span>
               <span id="modeSince">--</span>
             </div>
+            <label class="power-mode-lock" for="lockModeControl">
+              <input id="lockModeControl" type="checkbox" disabled aria-describedby="powerControlHint">
+              <span>Lock mode</span>
+            </label>
+            <button id="automaticPowerControl" class="control-button automatic-power" type="button" disabled aria-pressed="true" aria-describedby="powerControlHint">Automatic power control</button>
+            <p id="powerControlHint" class="power-control-hint"></p>
             <button id="restoreButton" class="control-button restore" type="button">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.7L20 8"/><path d="M20 4v4h-4"/><path d="M20 12a8 8 0 0 1-13.7 5.7L4 16"/><path d="M4 20v-4h4"/></svg>
               <span id="restoreButtonLabel">Restore All</span>
@@ -127,7 +137,10 @@
                 <span class="card-kicker">Priority App</span>
                 <strong id="priorityLabel">--</strong>
                 <small id="priorityReason">--</small>
-
+                <!-- [[Claude | Claude Fable 5 | 2026-08-12 03:24 UTC | change]] One-click
+                     correction. Recognition is evidence-based, so it can still be wrong;
+                     when it is, fixing it should cost one click and stick permanently.
+                     Hidden unless there is actually something to correct. -->
                 <div class="game-correct" id="gameCorrect" hidden>
                   <span id="gameCorrectText"></span>
                   <button type="button" class="link-button" id="gameMarkNot">Not a game</button>
@@ -137,8 +150,19 @@
             </article>
           </section>
 
-
-
+          <!-- [[Claude | Claude Fable 5 | 2026-08-08 06:10 UTC | change]] The Why panel:
+               the governor explains itself in plain English — why this mode and band,
+               what is holding it, and what would change it. Plus a read-only what-if
+               simulator. This is the honest alternative to a black-box BOOST button. -->
+          <!-- [[Claude | Claude Fable 5 | 2026-08-08 07:20 UTC | change]] Owner call: the
+               WHY should be answered IMPLICITLY by the cockpit, not by a box that explains
+               it. A panel captioned "Why" is an admission the rest of the surface is not
+               self-evident. The panel is hidden (nonessential-panel, the existing
+               convention); the reasoning it carried already appears in the summary cards
+               (mode/profile, health reason, priority app), the power band ladder and the
+               audit timeline. The Why ENGINE stays fully live — /api/why, /api/simulate and
+               status.explain are unchanged, so the reasoning is one call away for the UI,
+               reports, or a future inline tooltip. -->
           <section class="dashboard-panel why-panel nonessential-panel" aria-hidden="true" aria-label="Why the governor chose this">
             <div class="panel-title-row">
               <div class="title-with-live">
@@ -208,7 +232,7 @@
             <div class="panel-title-row">
               <div class="title-with-live">
                 <h2>Telemetry</h2>
-                <span id="telemetryFreshness" class="live-dot"><i aria-hidden="true"></i>Waiting</span>
+                <span id="telemetryFreshness" class="live-dot"><i aria-hidden="true"></i>No data</span>
               </div>
               <span id="captureTime">Last Updated: --</span>
             </div>
@@ -217,7 +241,8 @@
               <button id="connectionRetry" type="button" hidden>Retry connection</button>
             </div>
             <div id="telemetryGrid" class="telemetry-grid"></div>
-
+            <!-- [[Codex | GPT-5.6 | 2026-08-29 03:57 UTC | change]] Current,
+                 read-only hardware identity and drift status. -->
             <div id="hardwareProfileRow" class="hardware-profile-row" aria-label="Current PC hardware profile"></div>
             <div id="fanTelemetryRow" class="fan-telemetry-row" aria-label="Fan telemetry"></div>
           </section>

@@ -107,9 +107,8 @@ svg {
      short (footer stays pinned to the bottom) but grows past it when content
      is tall, so the page scrolls instead of clipping. */
   grid-template-rows: minmax(50px, auto) minmax(auto, 1fr) minmax(28px, auto);
-  background:
-    radial-gradient(circle at 20% -10%, rgba(80, 170, 185, 0.06), transparent 30%),
-    linear-gradient(135deg, #0a1116 0%, #0e141a 48%, #0a1015 100%);
+  /* Deslop: drop decorative teal radial; keep one quiet base gradient. */
+  background: linear-gradient(160deg, #0a1116 0%, #0e141a 55%, #0a1015 100%);
 }
 
 .app-chrome {
@@ -222,7 +221,7 @@ svg {
   height: 7px;
   border-radius: 50%;
   background: var(--green);
-  box-shadow: 0 0 10px rgba(89, 211, 79, 0.7);
+  box-shadow: 0 0 6px rgba(89, 211, 79, 0.35);
 }
 
 .divider {
@@ -935,7 +934,8 @@ svg {
   flex-direction: column;
   min-height: 210px;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   overflow-wrap: anywhere;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -1417,11 +1417,15 @@ svg {
 .power-ladder .pl-track {
   display: flex;
   gap: 3px;
-  height: 22px;
+  min-height: 28px;
 }
 
 .power-ladder .pl-rung {
   flex: 1;
+  min-width: 0;
+  padding: 3px 0;
+  font-family: inherit;
+  cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1457,6 +1461,67 @@ svg {
 
 .power-ladder .pl-rung.actual.target {
   border-style: solid;
+}
+
+.power-ladder .pl-rung:disabled {
+  cursor: default;
+}
+
+.power-ladder .pl-rung.requested {
+  outline: 2px solid var(--metric-color, #f2bf24);
+  outline-offset: -3px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.power-ladder .pl-rung:focus-visible,
+.automatic-power:focus-visible,
+.power-mode-lock input:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.power-ladder .pl-rung:not(:disabled):hover {
+  border-color: #fff;
+}
+
+.power-ladder .pl-selection,
+.power-control-hint {
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.power-control-hint {
+  margin: 6px 0 10px;
+}
+
+.power-mode-lock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 0.8rem;
+}
+
+.power-mode-lock input {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  accent-color: var(--amber);
+}
+
+.control-button.automatic-power {
+  height: auto;
+  min-height: 34px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.automatic-power[aria-pressed="true"] {
+  border-color: var(--amber);
 }
 
 .power-ladder .pl-caption {

@@ -13,6 +13,7 @@ const state = {
   restorePreviewTimer: null,
   stressReport: null,
   busy: false,
+  powerControlUncertain: false,
   lastUpdateAt: 0,
   connectionFailed: false,
   refreshing: false,
@@ -201,6 +202,9 @@ function showToast(message) {
   showToast.timer = window.setTimeout(() => toast.classList.remove("show"), 4200);
 }
 
+// "Newest window wins": a fresh session id is minted on every page load (a
+// refresh therefore re-claims control). The server retires the previous window
+// and rejects its commands; this window shows an inactive overlay when superseded.
 const SESSION_ID = (window.crypto && window.crypto.randomUUID)
   ? window.crypto.randomUUID()
   : `s-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -223,6 +227,7 @@ function handleSuperseded(message) {
     overlay.hidden = false;
   }
   document.body.classList.add("is-superseded");
+  // Hard-disable every control outside the overlay so nothing can be triggered.
   document.querySelectorAll("button, select, input").forEach((control) => {
     if (!control.closest("#supersededOverlay")) {
       control.disabled = true;
@@ -232,6 +237,11 @@ function handleSuperseded(message) {
 
 const api = createControlClient({ session: () => SESSION_ID, onSuperseded: handleSuperseded });
 
+// [[Claude | Claude Fable 5 | 2026-08-12 03:24 UTC | change]] Game-recognition correction.
+// Two cases are worth a control and no others, so the row stays hidden the rest of the
+// time: something is being TREATED as a game (offer to say it isn't), or something looks
+// like one but did not clear the confirmation bar (offer to say it is). The owner's answer
+// is decisive and permanent — the machine never overrules it afterwards.
 let gameCorrectionTarget = null;
 
 function renderGameCorrection(game) {
@@ -329,6 +339,7 @@ async function previewOrApplyPanicRestore(confirmLabel = "Confirm Restore") {
 }
 
 function applyControlAvailability() {
+  renderPowerControls();
   if (superseded) return;
   const stop = $("stopActionsButton");
   if (!stop || !state.status) {
@@ -430,10 +441,15 @@ function sparklineSvg(samples, color) {
   return `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" style="color:${color}"><path class="fill" d="${fill}"></path><path class="line" d="${line}"></path></svg>`;
 }
 
+// Mini temperature gauge. Color thresholds mirror the app's thermal semantics
+// (82 C warm, 88 C hot). For a vital component with no reading (opts.showMissing)
+// it renders a muted "n/a" gauge with a tooltip explaining why; otherwise it
+// renders nothing so only cards with a real sensor show a gauge.
 function tempGaugeHtml(tempC, caption = "Temp", opts = {}) {
   const lo = 30;
   const hi = 95;
   const t = Number(tempC);
+  // Guard null/undefined/"" explicitly — Number(null) is 0, not NaN.
   const hasReading = tempC !== null && tempC !== undefined && tempC !== "" && Number.isFinite(t);
   if (!hasReading) {
     if (!opts.showMissing) return "";
@@ -794,6 +810,9 @@ function renderFanTelemetryRow(status) {
   `;
 }
 
+// [[Codex | GPT-5.6 | 2026-08-29 03:57 UTC | change]] The hardware row is a
+// read-only identity surface. It makes an unexpected CPU/RAM/GPU swap visible
+// without turning firmware, memory, PSU, or driver facts into actuator inputs.
 function renderHardwareProfileRow(status) {
   const profile = status?.hardwareProfile || status?.v2?.hardwareProfile;
   if (!profile) {
@@ -834,7 +853,84 @@ function renderHardwareProfileRow(status) {
   `;
 }
 
+// Power ladder (01-05). Visualizes the adaptive power tier inside the current
+// mode's band so the band-first behavior is legible: you can see the in-mode
+// level move within the [floor, ceiling] band instead of only a mode switch.
 const POWER_TIER_SHORT = ["01 Saver", "02 Endurance", "03 Balanced", "04 High", "05 Ultra"];
+
+function powerControlView(status = state.status) {
+  const modeId = status?.state?.modeId;
+  const control = status?.state?.powerControl;
+  const adaptive = status?.v2?.adaptivePower || {};
+  const validTier = (value) => Number.isInteger(value) && value >= 0 && value <= 4;
+  const savedTier = control?.selectedTiers?.[modeId];
+  const requestedTier = validTier(savedTier) ? savedTier
+    : !control && adaptive.manualSelection && validTier(adaptive.requestedTier) ? adaptive.requestedTier : null;
+  const validBand = validTier(adaptive.floor) && validTier(adaptive.ceiling) && adaptive.floor <= adaptive.ceiling;
+  const available = Boolean(modeId && control && validBand && (!adaptive.modeId || adaptive.modeId === modeId));
+  return { modeId, requestedTier, lockedMode: control?.lockedMode || null,
+    floor: adaptive.floor, ceiling: adaptive.ceiling,
+    disabled: !available || state.busy || superseded || state.connectionFailed || state.powerControlUncertain };
+}
+
+function renderPowerControls() {
+  const view = powerControlView();
+  const lock = $("lockModeControl");
+  if (lock) {
+    lock.checked = Boolean(view.lockedMode);
+    lock.disabled = view.disabled;
+    lock.dataset.modeId = view.modeId || "";
+  }
+  const automatic = $("automaticPowerControl");
+  if (automatic) {
+    automatic.disabled = view.disabled;
+    automatic.dataset.modeId = view.modeId || "";
+    automatic.setAttribute("aria-pressed", String(view.requestedTier === null));
+  }
+  const hint = $("powerControlHint");
+  if (hint) {
+    const lockText = view.lockedMode
+      ? `Mode locked to ${view.lockedMode} until unlocked. Applying a different mode moves the lock.`
+      : "Mode unlocked.";
+    hint.textContent = `${lockText} Emergency protection can temporarily override the mode or requested power level without clearing your choices.`;
+  }
+  document.querySelectorAll("[data-power-tier]").forEach((button) => {
+    const tier = Number(button.dataset.powerTier);
+    button.disabled = view.disabled || button.dataset.modeId !== view.modeId || tier < view.floor || tier > view.ceiling;
+    button.setAttribute("aria-pressed", String(tier === view.requestedTier));
+  });
+}
+
+async function savePowerControl(change, expectedModeId) {
+  const view = powerControlView();
+  if (view.disabled) { renderPowerControls(); return; }
+  if (expectedModeId !== view.modeId) {
+    showToast("The active mode changed. Check its controls before trying again.");
+    renderPowerControls();
+    return;
+  }
+  if (change.tier !== undefined && change.tier !== null &&
+      (!Number.isInteger(change.tier) || change.tier < view.floor || change.tier > view.ceiling)) {
+    showToast("Choose an available power level for the active mode.");
+    return;
+  }
+  await doAction("Power control", async () => {
+    let result;
+    try {
+      result = await api("/api/power/control", {
+        method: "POST", body: JSON.stringify({ modeId: view.modeId, ...change })
+      });
+    } catch (error) {
+      if (error.uncertain) state.powerControlUncertain = true;
+      throw error;
+    }
+    if (result.powerControl && state.status?.state?.modeId === view.modeId) {
+      state.status.state.powerControl = result.powerControl;
+      render();
+    }
+    return { ...result, message: "Power control saved; Windows application pending. Actual Windows plan is shown separately." };
+  });
+}
 
 function powerLadderStatusWord({ aligned, guard = "", bandFirstActive = false } = {}) {
   const text = String(guard || "").toLowerCase();
@@ -845,11 +941,12 @@ function powerLadderStatusWord({ aligned, guard = "", bandFirstActive = false } 
   return "Stable";
 }
 
-function renderPowerLadder(adaptive = {}, bandFirst = {}, actualPlanName = null) {
-  const targetTier = Number.isFinite(Number(adaptive?.tier)) ? Number(adaptive.tier) : null;
+function renderPowerLadder(adaptive = {}, bandFirst = {}, actualPlanName = null, status = state.status) {
+  const view = powerControlView(status);
+  const targetTier = Number.isInteger(adaptive?.tier) ? adaptive.tier : null;
   const actualTier = powerTierFromPlanName(actualPlanName);
   const visibleTier = actualTier ?? targetTier;
-  if (visibleTier === null) return "";
+  if (visibleTier === null && !view.modeId) return "";
   const floor = Number.isFinite(Number(adaptive?.floor)) ? Number(adaptive.floor) : 0;
   const ceiling = Number.isFinite(Number(adaptive?.ceiling)) ? Number(adaptive.ceiling) : 4;
   const guard = adaptive?.guard ? String(adaptive.guard) : "";
@@ -862,7 +959,7 @@ function renderPowerLadder(adaptive = {}, bandFirst = {}, actualPlanName = null)
     const inBand = t >= floor && t <= ceiling;
     const isActual = actualTier === t;
     const isTarget = targetTier === t;
-    const active = isActual || (actualTier === null && isTarget);
+    const active = isActual;
     const cls = `pl-rung${inBand ? " in-band" : ""}${active ? " active" : ""}${isActual ? " actual" : ""}${isTarget ? " target" : ""}`;
     const titleParts = [
       POWER_TIER_SHORT[t] || t + 1,
@@ -870,7 +967,10 @@ function renderPowerLadder(adaptive = {}, bandFirst = {}, actualPlanName = null)
       isTarget ? "adaptive target" : null,
       inBand ? "inside mode band" : "outside mode band"
     ].filter(Boolean);
-    rungs += `<span class="${cls}" title="${escapeHtml(titleParts.join(" · "))}">${t + 1}</span>`;
+    const selected = view.requestedTier === t;
+    const disabled = view.disabled || !inBand;
+    const label = `${POWER_TIER_SHORT[t]}: ${selected ? "requested; " : ""}${titleParts.slice(1).join("; ")}`;
+    rungs += `<button type="button" class="${cls}${selected ? " requested" : ""}" data-power-tier="${t}" data-mode-id="${escapeHtml(view.modeId || "")}" aria-pressed="${selected}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${disabled ? " disabled" : ""}>${t + 1}</button>`;
   }
   const note = actualTier !== null && targetTier !== null && actualTier !== targetTier
     ? `Converging: Windows is on ${actualLabel}; target is ${targetLabel}. ${guard || adaptive?.reason || "Self-heal is aligning the plan."}`
@@ -882,11 +982,12 @@ function renderPowerLadder(adaptive = {}, bandFirst = {}, actualPlanName = null)
   const statusWord = powerLadderStatusWord({ aligned, guard, bandFirstActive });
   return `
     <div class="power-ladder" title="Actual ${escapeHtml(actualLabel)} · target ${escapeHtml(targetLabel)} · mode band ${floor + 1}-${ceiling + 1}">
-      <div class="pl-track">${rungs}</div>
+      <div class="pl-track" role="group" aria-label="Power levels for the active mode">${rungs}</div>
       <div class="pl-caption">
-        <strong>Actual ${escapeHtml(actualLabel)}</strong>
+        <strong>Windows actual ${escapeHtml(actualLabel)}</strong>
         <span>${aligned ? "target aligned" : `target ${escapeHtml(targetLabel)}`} · band ${floor + 1}-${ceiling + 1}${bandFirstActive ? " · band-first" : ""}</span>
       </div>
+      <div class="pl-selection">${view.requestedTier === null ? "Automatic power control" : `Requested ${escapeHtml(POWER_TIER_SHORT[view.requestedTier])}; saved preference, not Windows readback`}${Number.isInteger(adaptive?.automaticFloor) ? ` / automatic floor ${adaptive.automaticFloor + 1}` : ""}</div>
       <div class="pl-reason" title="${escapeHtml(note)}" aria-label="${escapeHtml(note)}">${escapeHtml(statusWord)}</div>
     </div>
   `;
@@ -995,7 +1096,7 @@ function renderPowerBandPanel(status) {
   const adaptive = status.v2?.adaptivePower || {};
   const mode = status.policy?.mode || {};
   const bandFirst = status.policy?.bandFirstRecovery || {};
-  const ladder = renderPowerLadder(adaptive, bandFirst);
+  const ladder = renderPowerLadder(adaptive, bandFirst, extractPowerName(status.telemetry?.power?.activeLine), status);
   return `
     <div class="autonomy-power" style="--metric-color: var(--amber)">
       ${ladder || "<span class=\"muted-label\">Power band pending.</span>"}
@@ -1280,8 +1381,10 @@ function renderTelemetry(status = null) {
     el.dataset.metric = card.key;
     el.className = "telemetry-card";
     el.style.setProperty("--metric-color", card.color);
+    // The Power card shows the 01-05 band ladder instead of a sparkline (it makes
+    // the adaptive tier + band-first movement visible); all other cards keep theirs.
     const ladder = card.key === "power"
-      ? renderPowerLadder(sourceStatus?.v2?.adaptivePower, sourceStatus?.policy?.bandFirstRecovery, card.actualPlan)
+      ? renderPowerLadder(sourceStatus?.v2?.adaptivePower, sourceStatus?.policy?.bandFirstRecovery, card.actualPlan, sourceStatus)
       : "";
     const bottom = ladder || `<div class="sparkline">${sparklineSvg(state.telemetryHistory[card.key] || [], card.color)}</div>`;
     setMarkup(el, `
@@ -1361,6 +1464,11 @@ function renderSummary() {
   const health = status.policy.health;
   const priority = status.policy.priority;
   const workloadRunning = Boolean(status.telemetry?.priorityApp?.running);
+  // [[Claude | Claude Fable 5 | 2026-08-08 07:20 UTC | change]] This showed "Competitive
+  // Gaming Session" whenever ANY priority app was running, so the mode card read
+  // "Agentic Work / Profile: Competitive Gaming Session". Under the owner operation
+  // sequence a priority app is not necessarily a game. Show the DETECTED CONTEXT instead —
+  // which is also the implicit answer to "why is it in this mode".
   const activeProfile = (workloadRunning || mode.id === "competitive")
     ? (priority?.label || performanceSessionLabel())
     : mode.label;
@@ -1377,6 +1485,11 @@ function renderSummary() {
   $("healthText").style.color = healthToneClass(health.tone);
   $("healthIcon").style.color = healthToneClass(health.tone);
   $("healthReason").textContent = health.reasons?.[0] || "No critical issues";
+  // [[Claude | Claude Fable 5 | 2026-08-12 03:24 UTC | change]] Name the game. The card
+  // used to read "HL / PID detected • Active", which told you a process was busy but not
+  // WHICH one — and the whole point of the recognition layer is that we now know. When a
+  // game is identified, show its title and how it was identified; that IS the implicit
+  // "why am I in Competitive" answer, with no Why box needed.
   const game = status.telemetry?.game || null;
   const identified = game?.confirmed || null;
   $("priorityLabel").textContent = identified ? (identified.title || identified.name) : priority.label;
@@ -2017,6 +2130,7 @@ function renderTables() {
     $("offenderFooter").innerHTML = `<span class="table-footer-note">${offenders.length ? `${offenders.length} offender row(s)` : "No offender rows hidden"}</span>`;
   }
 
+  // Prefer the server's real protection rules; fall back to the static list.
   const serverRules = state.status?.protectedApps;
   const protectedDisplay = Array.isArray(serverRules) && serverRules.length
     ? serverRules.map((rule) => [rule.label, "Rule", rule.reason, "Allowed", (rule.match || []).join(", ")])
@@ -2192,6 +2306,10 @@ function auditIcon(entry) {
   return ["✓", ""];
 }
 
+// Plain-English explanations for the Audit Trail. Each raw action maps to a
+// friendly title + a one-line explanation a non-technical user can understand.
+// Order matters: most specific action strings first (we match by `includes`).
+// The raw technical payload is intentionally reserved for Export Log.
 const AUDIT_FRIENDLY = [
   { m: "observer.inactivity-enter", t: "Idle cooling started", e: "No keyboard or mouse input was detected for the configured time, so the app moved into Conservative mode to save power and reduce heat." },
   { m: "observer.inactivity-restore", t: "Returned from idle cooling", e: "Keyboard or mouse input resumed, so the app restored the mode it remembered from before idle cooling." },
@@ -2227,7 +2345,7 @@ const AUDIT_FRIENDLY = [
   { m: "learning.guardrail-armed", t: "Added a caution", e: "Paused auto-switching into a profile that recently had trouble." },
   { m: "learning.guardrail-cleared", t: "Caution cleared", e: "A profile is healthy again, so its caution was removed." },
   { m: "learning.guardrail-block", t: "Skipped a risky switch", e: "Avoided auto-switching into a profile that's under caution." },
-  { m: "learning.archive-fallback", t: "History saved locally", e: "The configured archive wasn't available, so history was saved locally instead." },
+  { m: "learning.archive-fallback", t: "History saved locally", e: "The G: history drive wasn't available, so history was saved locally instead." },
   { m: "learning.failure-outcome", t: "Learned from an issue", e: "Recorded how a recent issue turned out, to handle it better next time." },
   { m: "learning.session", t: "Learning sample skipped", e: "Ignored a too-short or odd session so it can't skew what the system learns." },
   { m: "learning.influence", t: "Learning setting changed", e: "Turned the system's learning influence on or off." },
@@ -2293,10 +2411,12 @@ function auditTitle(entry) {
   return auditFriendly(entry).title;
 }
 
+// Friendly one-line explanation shown on the row.
 function auditMessage(entry) {
   return auditFriendly(entry).explain;
 }
 
+// The original technical message, lightly modernized, for select concise labels.
 function rawAuditMessage(entry) {
   return String(entry.message || "")
     .replace(/preventive standby/g, "verification standby")
@@ -2491,6 +2611,9 @@ function auditFilterMatch(entry, filterMode) {
   return true;
 }
 
+// Category filter chips for the audit trail. Complements the existing
+// importance dropdown — lets you isolate the brain's activity (Autonomy),
+// Thermal, Relief, Failure, or Mode/power events.
 const AUDIT_CATEGORIES = [
   { id: "all", label: "All" },
   { id: "autonomy", label: "Autonomy" },
@@ -2552,7 +2675,7 @@ function renderAudit() {
   const windowDays = archive.retentionDays || 6;
   const archiveLabel = archive.ok === false
     ? `Archive paused: ${archive.reason || "G-drive archive unavailable."}`
-    : `Older records archive to ${archive.archiveRoot || "the configured local archive"}.`;
+    : `Older records archive to ${archive.archiveRoot || "G:\\PC-Control-Plane\\audit"}.`;
   if (retention) {
     retention.textContent = `Showing ${entries.length} audit entr${entries.length === 1 ? "y" : "ies"} from the last ${windowDays} days. ${archiveLabel}`;
   }
@@ -2849,6 +2972,12 @@ function renderEssentialBoxes() {
     })
   ].join("");
 
+  // [[Claude | Claude Sonnet 5 | 2026-08-13 06:25 UTC | change]] The session-latch,
+  // band-trial, and thermal-fingerprint subsystem (built and live-verified this cycle)
+  // was computed into status.competitiveTuning but never read by the UI — this panel
+  // still showed two hardcoded filler rows ("Runtime" / "Performance Target: Unrestricted").
+  // Replaced with what actually survived: real latch engagement, the live 04/05 band
+  // trial's tier and reason, and the per-title thermal fingerprint read.
   const tuning = status.competitiveTuning || {};
   const trial = tuning.trial || null;
   const titleThermal = tuning.titleThermal || null;
@@ -2921,6 +3050,9 @@ function renderEssentialBoxes() {
   ].join("");
 }
 
+// [[Claude | Claude Fable 5 | 2026-08-08 06:10 UTC | change]] The Why panel. The
+// governor already knows why it did something; this simply shows it, so autonomy is
+// legible instead of mysterious. Purely presentational — it never decides anything.
 function renderWhy() {
   const explain = state.status?.explain;
   const headline = $("whyHeadline");
@@ -2967,6 +3099,7 @@ function renderWhy() {
     )
     .join("");
 
+  // Overdrive 20-minute hold countdown.
   const countdown = $("overdriveCountdown");
   if (countdown) {
     const hold = holds.find((entry) => entry.id === "overdrive-hold");
@@ -2980,6 +3113,8 @@ function renderWhy() {
   }
 }
 
+// Read-only what-if: ask the server to run the pure resolvers over hypothetical
+// telemetry and show what the governor WOULD do. Nothing on the PC changes.
 async function renderSimulation() {
   const root = $("whySimulation");
   if (!root) return;
@@ -3009,6 +3144,7 @@ async function renderSimulation() {
 function render() {
   if (!state.status) return;
   applyViewMode();
+  // Read visibility together, before writes, to avoid repeated forced layouts.
   const visible = new Set(["whyHolds", "autonomySummary", "essentialFocus", "activePolicies", "flightRecorder"].filter(isRendered));
   renderModes();
   renderSummary();
@@ -3072,6 +3208,7 @@ function ingestStatus(status) {
   const activeMode = status.state?.modeId || "balanced";
   cancelTelemetryAnimation();
   state.status = status;
+  state.powerControlUncertain = false;
   state.visualTelemetry = cloneData(status.telemetry || null);
   state.lastUpdateAt = Date.now();
   state.connectionFailed = false;
@@ -3113,6 +3250,7 @@ function cloneData(value) {
     try {
       return structuredClone(value);
     } catch {
+      // Fall through to JSON clone for plain telemetry objects.
     }
   }
   return JSON.parse(JSON.stringify(value));
@@ -3183,6 +3321,8 @@ function mergeLiveSensorSample(telemetry, sensors) {
   }
 }
 
+// Fast-tier SSE samples: cheap CPU/RAM/GPU readings merged into the cached
+// status so telemetry tiles track near-live without a full status payload.
 function ingestFastSample(sample) {
   if (!state.status?.telemetry) {
     return;
@@ -3216,6 +3356,7 @@ async function discoverWorkloadSilently() {
     state.workloadDiscovery = await api("/api/workload/discover");
     render();
   } catch {
+    // Discovery is noncritical for the cockpit render.
   }
 }
 
@@ -3278,6 +3419,18 @@ function summarizePlanReadiness(plan) {
 }
 
 function bindActions() {
+  $("lockModeControl")?.addEventListener("change", (event) => {
+    const { checked, dataset } = event.currentTarget;
+    savePowerControl({ locked: checked }, dataset.modeId);
+  });
+  $("automaticPowerControl")?.addEventListener("click", (event) => {
+    savePowerControl({ tier: null }, event.currentTarget.dataset.modeId);
+  });
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest?.("[data-power-tier]");
+    if (button && !button.disabled) savePowerControl({ tier: Number(button.dataset.powerTier) }, button.dataset.modeId);
+  });
+  // [[Claude | Claude Fable 5 | 2026-08-08 06:10 UTC | change]] What-if simulator toggle.
   $("simulateButton")?.addEventListener("click", () => { renderSimulation(); });
   $("gameMarkNot")?.addEventListener("click", () => { markGame("not-game"); });
   $("gameMarkIs")?.addEventListener("click", () => { markGame("game"); });
@@ -3492,6 +3645,9 @@ function bindActions() {
   });
 }
 
+// Live transport: SSE first (push, near-live, cheap), with a stale-data
+// watchdog that falls back to a one-shot poll. The stream is closed while the
+// tab is hidden so a background dashboard costs the machine nothing.
 let stream = null;
 
 function openStream() {
@@ -3503,12 +3659,14 @@ function openStream() {
     try {
       ingestStatus(JSON.parse(event.data));
     } catch {
+      // Ignore malformed frames; the watchdog will recover.
     }
   });
   stream.addEventListener("fast", (event) => {
     try {
       ingestFastSample(JSON.parse(event.data));
     } catch {
+      // Ignore malformed frames.
     }
   });
   stream.addEventListener("superseded", () => {
@@ -3550,12 +3708,15 @@ refresh()
   .catch((error) => showToast(error.message));
 openStream();
 
+// 1s UI clock for the mode timer (purely local, no network).
 window.setInterval(() => {
   if (document.hidden || superseded) return;
   $("modeSince").textContent = elapsedSince(state.modeStartedAt);
   renderConnectionStatus();
 }, 1000);
 
+// Watchdog: if no push arrived for 20s while visible (SSE down or server
+// restarted), fall back to a single poll. Never stacks requests.
 window.setInterval(() => {
   if (superseded) {
     return;
