@@ -76,10 +76,8 @@ export function currentPowerPlanName(telemetry) {
   const text = String(telemetry?.power?.activeLine || "");
   const first = text.indexOf("(");
   const last = text.lastIndexOf(")");
-  if (first >= 0 && last > first) {
-    return text.slice(first + 1, last);
-  }
-  return null;
+  if (first < 0 || last <= first) return null;
+  return text.slice(first + 1, last);
 }
 
 export function desiredStateForMode(modeId) {
@@ -105,6 +103,7 @@ export function summarizeInvariantStatus(telemetry, state, policy, options = {})
   const activePower = currentPowerPlanName(telemetry);
   const offenderCount = policy?.offenders?.length || 0;
   const crashSignals = policy?.eventAnalysis?.crashSignals?.length || 0;
+
   return [
     {
       id: "power-plan",

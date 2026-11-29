@@ -1,8 +1,5 @@
-// incident-learning.js
-//
-// Quiet, bounded learning from normalized failure evidence. Raw logs stay in
-// audit/export; the learner keeps small facts and a plain-English report. This
-// module is advisory/suppress-only and never grants mutation authority.
+// Quiet bounded learning from normalized failure evidence. Raw logs stay in
+// audit/export; this module is advisory/suppress-only and stores small facts only.
 
 export const INCIDENT_LEARNING_SCHEMA = "pc-control-plane-incident-learning/v1";
 

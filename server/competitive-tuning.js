@@ -1,5 +1,4 @@
-// competitive-tuning.js — silent, session-scoped latency latches for Competitive mode.
-// Engaged while a competitive session is active; restored on end or crash recovery.
+// Competitive-mode latency latches (session-scoped; persisted for crash recovery).
 import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
@@ -34,9 +33,6 @@ function parseJson(text, fallback = null) {
   try { return JSON.parse(text); } catch { return fallback; }
 }
 
-// ---------------------------------------------------------------------------
-// Persisted latch state (crash recovery). Written BEFORE each mutation.
-// ---------------------------------------------------------------------------
 function emptyState() {
   return {
     schema: "pc-control-plane-competitive-tuning/v1",
@@ -46,10 +42,10 @@ function emptyState() {
     gpuClockFloorMHz: null,
     timerLatchPid: null,
     focusWatcherPid: null,
-    nic: null,          // { adapterName, priorValue } when de-moderated
-    doPolicy: null,     // { hadValue, priorValue } when DO bandwidth capped
+    nic: null,
+    doPolicy: null,
     bitsSuspended: false,
-    engagements: [],    // °C-at-engagement samples for this session
+    engagements: [],
     notes: []
   };
 }
@@ -75,12 +71,6 @@ async function writeTuningState(next) {
 
 export function __resetTuningState() { memState = null; }
 
-// ---------------------------------------------------------------------------
-// Pure helpers (unit-tested).
-// ---------------------------------------------------------------------------
-
-// Floor = ~90% of max graphics clock, snapped down to a 15 MHz step, never below
-// 210 MHz. High enough to kill ramp lag, low enough to leave boost headroom.
 export function computeGpuClockFloor(maxClockMHz) {
   const max = Number(maxClockMHz);
   if (!Number.isFinite(max) || max <= 0) return null;
@@ -88,8 +78,6 @@ export function computeGpuClockFloor(maxClockMHz) {
   return Math.max(210, Math.min(floor, max));
 }
 
-// MMCSS "Games" profile expectations for a gaming-tuned box. Deviations are
-// REPORTED, never silently fixed (registry policy belongs to the owner).
 export function evaluateMmcss(values = {}) {
   const issues = [];
   const v = values || {};
@@ -108,8 +96,6 @@ export function evaluateMmcss(values = {}) {
   return { ok: issues.length === 0, issues };
 }
 
-// DPC/ISR health from per-core counter samples: sustained DPC time on any core
-// means a driver is eating time no power plan can give back.
 export function evaluateDpcSample(cores = []) {
   const rows = Array.isArray(cores) ? cores : [];
   let worst = null;
@@ -134,9 +120,6 @@ export function evaluateDpcSample(cores = []) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Latch 1: GPU clock latch (active play only; thermal warm+ releases it).
-// ---------------------------------------------------------------------------
 export async function engageGpuClockLatch({ temps = null } = {}) {
   if (!IS_WINDOWS) return { ok: false, skipped: "not-windows" };
   const state = await readTuningState();
@@ -144,15 +127,12 @@ export async function engageGpuClockLatch({ temps = null } = {}) {
   const q = await runNvidiaSmi(["--query-gpu=clocks.max.gr", "--format=csv,noheader,nounits"]);
   const floor = computeGpuClockFloor(q.ok ? q.stdout.split(/\r?\n/)[0] : null);
   if (!floor) return { ok: false, error: q.error || "could not read max graphics clock" };
-  // Persist intent BEFORE acting so a crash between here and -lgc still restores.
   await writeTuningState({ ...state, gpuClockLocked: true, gpuClockFloorMHz: floor });
   const r = await runNvidiaSmi(["-lgc", `${floor}`]);
   if (!r.ok) {
     await writeTuningState({ ...(await readTuningState()), gpuClockLocked: false, gpuClockFloorMHz: null });
     return { ok: false, error: `nvidia-smi -lgc failed (needs elevation): ${r.error || r.stderr}` };
   }
-  // °C-at-engagement: this call happens exactly at the lull->play transition, so
-  // the temperature RIGHT NOW is the thermal-banking stat the owner asked for.
   if (temps && (Number.isFinite(Number(temps.cpuC)) || Number.isFinite(Number(temps.gpuC)))) {
     const s = await readTuningState();
     await writeTuningState({
@@ -175,12 +155,6 @@ export async function releaseGpuClockLatch(reason = "release") {
   return { ok: r.ok, reason, error: r.ok ? null : (r.error || r.stderr) };
 }
 
-// ---------------------------------------------------------------------------
-// Latch 2: 0.5 ms timer latch. A tiny persistent helper holds the resolution;
-// Windows releases it automatically the instant the helper exits. The helper is
-// OUR OWN child — stopping it is not "killing a process" in the safety-contract
-// sense (that rule protects the owner's applications).
-// ---------------------------------------------------------------------------
 const TIMER_LATCH_SCRIPT = `
 $sig = '[DllImport("ntdll.dll")] public static extern int NtSetTimerResolution(int DesiredResolution, bool SetResolution, ref int CurrentResolution);'
 Add-Type -MemberDefinition $sig -Name Timer -Namespace Latch
@@ -201,8 +175,7 @@ export async function engageTimerLatch() {
   return { ok: Boolean(child.pid), pid: child.pid || null };
 }
 
-// LIVE OUTAGE ROOT CAUSE:
-// `Number(null)` is `0`, and `Number.isFinite(0)` is `true` — so a null/absent pid
+// null/undefined pid must not become 0 for process.kill (Number(null) === 0).
 async function pidAlive(pid) {
   if (pid === null || pid === undefined) return false;
   const n = Number(pid);
@@ -224,9 +197,6 @@ export async function releaseTimerLatch() {
   return { ok: true };
 }
 
-// ---------------------------------------------------------------------------
-// Latch 6: focus-steal watcher — logs every foreground change during a session.
-// ---------------------------------------------------------------------------
 function focusWatcherScript(logPath) {
   return `
 $sig = @'
@@ -262,7 +232,6 @@ export async function engageFocusWatcher() {
   if (!IS_WINDOWS) return { ok: false, skipped: "not-windows" };
   const state = await readTuningState();
   if (state.focusWatcherPid && (await pidAlive(state.focusWatcherPid))) return { ok: true, already: true };
-  // Rotate the log: keep it bounded across sessions.
   try {
     const raw = await fs.readFile(focusStealsPath, "utf8");
     const lines = raw.split(/\r?\n/).filter(Boolean);
@@ -292,9 +261,6 @@ export async function readFocusSteals(limit = 50) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Latches 3+4 + audits, batched into ONE PowerShell pass at session start.
-// ---------------------------------------------------------------------------
 const ENGAGE_NET_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 $out = [ordered]@{ elevated = $false; nic = $null; bits = $null; doPolicy = $null; mmcss = $null; irq = $null; oneDrive = $null }
@@ -384,14 +350,10 @@ $out.doRestored = $true
 $out | ConvertTo-Json -Compress
 `;
 
-// ---------------------------------------------------------------------------
-// Lifecycle
-// ---------------------------------------------------------------------------
 export async function engageCompetitiveLatches({ sessionKey = null } = {}) {
   if (!IS_WINDOWS) return { ok: false, skipped: "not-windows" };
   const prior = await readTuningState();
   if (prior.engagedAt) return { ok: true, already: true, state: prior };
-  // Persist "engaging" first so a crash mid-engage still triggers restore.
   await writeTuningState({ ...emptyState(), engagedAt: new Date().toISOString(), sessionKey });
 
   const [net, timer, focus] = await Promise.all([
@@ -448,7 +410,6 @@ export async function releaseCompetitiveLatches(reason = "session-end") {
   return { ok: gpu.ok !== false && net.ok !== false, reason, engagements, netRestore: parseJson(net.stdout, null) };
 }
 
-// Server-start crash recovery: undo anything a dead session left latched.
 export async function restoreOrphanedLatches() {
   const state = await readTuningState();
   const orphaned = state.engagedAt || state.gpuClockLocked || state.timerLatchPid || state.nic?.changed || state.doPolicy || state.bitsSuspended;
@@ -473,7 +434,6 @@ export async function competitiveTuningStatus() {
   };
 }
 
-// °C-at-engagement summary for thermal banking (flushed at session end).
 export async function drainEngagementTemps() {
   const state = await readTuningState();
   const engagements = state.engagements || [];
@@ -481,9 +441,6 @@ export async function drainEngagementTemps() {
   return engagements;
 }
 
-// ---------------------------------------------------------------------------
-// DPC/ISR health sample (used by Network Diagnose). ~7s of counters.
-// ---------------------------------------------------------------------------
 const DPC_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 $rows = @{}
@@ -515,12 +472,8 @@ export async function sampleDpcHealth() {
   return evaluateDpcSample(Array.isArray(rows) ? rows : [rows]);
 }
 
-// ---------------------------------------------------------------------------
-// INTERRUPT SHEPHERDING —
 export const irqShepherdPath = path.join(dataDir, "irq-shepherd.json");
 
-// Pure. Affinity mask reserving the top `reserve` logical processors.
-// 16 LPs, reserve 2 -> cores 14+15, mask 0xC000, bytes little-endian [0x00,0xC0].
 export function computeIrqAffinityMask(logicalProcessors, reserve = 2) {
   const lp = Number(logicalProcessors);
   if (!Number.isFinite(lp) || lp < 4) return null;
@@ -599,7 +552,6 @@ export async function applyIrqShepherd() {
   const plan = computeIrqAffinityMask(audit.logicalProcessors, 2);
   if (!plan) return { ok: false, error: `Unusable logical processor count (${audit.logicalProcessors}).` };
 
-  // Persist the FULL prior state before any write — this file IS the revert.
   await fs.mkdir(dataDir, { recursive: true });
   await fs.writeFile(irqShepherdPath, `${JSON.stringify({
     appliedAt: new Date().toISOString(),
@@ -610,8 +562,6 @@ export async function applyIrqShepherd() {
   }, null, 2)}\n`, "utf8");
 
   const bytesPs = plan.bytes.map((b) => `0x${b.toString(16).padStart(2, "0")}`).join(",");
-  // Two bugs found in live
-  // verification, fixed here:
   const script = `
 $ErrorActionPreference = 'Stop'
 $mutationOk = $false
@@ -661,10 +611,7 @@ for ($attempt = 0; $attempt -lt 3 -and $internetOk -ne $true; $attempt++) {
   };
 }
 
-// IrqPolicyMachineDefault = 0: the documented "no override, OS decides" policy —
-// confirmed against Microsoft's own driver docs (learn.microsoft.com/.../ne-wdm-_irq_device_policy).
-// This is the value that represents "revert to no explicit affinity", NOT an
-// absence of the registry value.
+// IrqPolicyMachineDefault (0) = OS decides; not the same as deleting the value.
 const IRQ_POLICY_MACHINE_DEFAULT = 0;
 
 export async function revertIrqShepherd() {
@@ -675,14 +622,12 @@ export async function revertIrqShepherd() {
   } catch { /* nothing to revert */ }
   if (!saved?.instanceId) return { ok: false, error: "No applied shepherding on record." };
   const prior = saved.prior || {};
-  // Two real bugs found in
-  // live verification (registry read-back after a reported-successful revert showed the
   const priorPolicy = (prior.devicePolicy === null || prior.devicePolicy === undefined)
     ? IRQ_POLICY_MACHINE_DEFAULT
     : Number(prior.devicePolicy);
   const priorAso = Array.isArray(prior.assignmentSetOverride) && prior.assignmentSetOverride.length
     ? prior.assignmentSetOverride
-    : [0]; // neutral single-zero-byte mask; inert once DevicePolicy is MachineDefault.
+    : [0];
   const policyBytesPs = priorAso.map((b) => `0x${Number(b).toString(16).padStart(2, "0")}`).join(",");
   const script = `
 $ErrorActionPreference = 'Stop'
@@ -697,8 +642,6 @@ try {
   Restart-NetAdapter -Name '${String(saved.adapterName).replace(/'/g, "''")}' -Confirm:$false
   Start-Sleep -Seconds 3
   $adapterStatus = "$((Get-NetAdapter -Name '${String(saved.adapterName).replace(/'/g, "''")}').Status)"
-  # Read back the ACTUAL post-restart value: proof of effect, not just proof the
-  # cmdlet ran without throwing (that distinction is exactly what caused this bug).
   $readBackPolicy = (Get-ItemProperty -Path $ap -Name DevicePolicy -ErrorAction SilentlyContinue).DevicePolicy
   $mutationOk = $true
 } catch {
@@ -714,9 +657,6 @@ try {
     return { ok: false, error: `revert failed: ${verify?.writeError || r.error || r.stderr || "no verification output"}` };
   }
   if (!readBackMatches) {
-    // Do NOT delete the revert-state file or claim success: the registry did not
-    // actually take the expected value after the adapter restart. Surfaced honestly
-    // instead of the prior behavior (silently reporting ok:true regardless).
     return {
       ok: false,
       error: `Registry write completed but did not take effect: expected DevicePolicy=${expectedPolicy}, read back ${verify.readBackPolicy}. The driver may require a full reboot (not just an adapter restart) to release the prior interrupt affinity on this device — the applied state was left in place so it is not lost; try again, or reboot then retry.`,
@@ -735,10 +675,6 @@ try {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Eco-cage (Lab, owner-click only): EcoQoS throttle WITHOUT killing. Refuses
-// protected apps and anything that looks like the active game.
-// ---------------------------------------------------------------------------
 export async function applyEcoCage({ pid = null, name = null, enable = true, gameName = null } = {}) {
   if (!IS_WINDOWS) return { ok: false, error: "Windows only" };
   const target = Number(pid);

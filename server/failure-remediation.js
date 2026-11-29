@@ -1,3 +1,5 @@
+// Incident-loop remediation routing; only explicit downshift profiles may pull high-risk modes to Balanced.
+
 const HIGH_RISK_MODES = new Set(["overdrive", "performance", "competitive"]);
 
 const REMEDIATION_HANDLERS = Object.freeze({
@@ -67,13 +69,16 @@ function handlerFor(profile) {
 }
 
 function routeForProfile(profile) {
-  const handler = handlerFor(profile);
+  const spec = handlerFor(profile);
   const live = Boolean(profile.recent && profile.severity !== "low");
-  const action = live
-    ? profile.autoDownshift || profile.blockHighModes
-      ? "remediate-and-downshift"
-      : "remediate-by-containment"
-    : "verification-standby";
+  let action;
+  if (!live) {
+    action = "verification-standby";
+  } else if (profile.autoDownshift || profile.blockHighModes) {
+    action = "remediate-and-downshift";
+  } else {
+    action = "remediate-by-containment";
+  }
 
   return {
     profileId: profile.id,
@@ -82,8 +87,8 @@ function routeForProfile(profile) {
     category: profile.category,
     recent: Boolean(profile.recent),
     action,
-    handler: handler.handler,
-    capability: handler.capability,
+    handler: spec.handler,
+    capability: spec.capability,
     autonomous: true,
     safeBoundary: "non-destructive; no driver, BIOS, firmware, voltage, fan, kill, suspend, or permanent process priority automation",
     fastPatch: (profile.fastPatch || [])[0] || null,
@@ -124,9 +129,6 @@ export function buildFailureRemediation({
   const liveRoutes = routes.filter((route) => route.recent && route.severity !== "low");
   const evidenceFallback = failureWatchlist.evidenceFallback || null;
   const shouldArmDiagnosticTraps = liveRoutes.length > 0;
-  // Containment-only warnings (an overlay/service/helper hiccup) stay visible and
-  // routed, but do not receive mode authority. Only profiles explicitly marked for
-  // a downshift may pull a high-risk mode back to Balanced.
   const safetyTargetMode = HIGH_RISK_MODES.has(modeId) &&
     liveRoutes.some((route) => route.action === "remediate-and-downshift")
       ? "balanced"

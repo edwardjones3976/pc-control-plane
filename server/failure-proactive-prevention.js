@@ -1,3 +1,5 @@
+// Pre-incident hygiene guards: observe, preflight, warn — separate from the remediation loop.
+
 const THERMAL_RANK = Object.freeze({
   unknown: 0,
   ok: 1,
@@ -17,16 +19,12 @@ function monitoredProfiles(input = {}) {
 }
 
 function guardrails(learning = null, learningInfluence = true) {
-  if (learningInfluence === false) {
-    return [];
-  }
+  if (learningInfluence === false) return [];
   return Array.isArray(learning?.guardrails) ? learning.guardrails : [];
 }
 
 function addGuard(collection, guard) {
-  if (!guard?.id || collection.some((entry) => entry.id === guard.id)) {
-    return;
-  }
+  if (!guard?.id || collection.some((entry) => entry.id === guard.id)) return;
   collection.push({
     autonomous: true,
     layer: "failure-proactive-prevention",

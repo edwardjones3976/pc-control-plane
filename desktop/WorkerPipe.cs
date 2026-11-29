@@ -8,6 +8,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
+// Worker IPC v3: client sends 1 request byte; server returns 29 bytes
+// [status][uptimeMs u64][processorCount i32][privateBytes i64][cpuTicks i64], little-endian.
 internal static class WorkerPipe
 {
     private const byte StatusV3 = 0x13;

@@ -1,3 +1,5 @@
+// Adapter manifests: trust levels, verification, and rollback contracts.
+
 export const trustLevels = Object.freeze([
   "observe",
   "recommend",

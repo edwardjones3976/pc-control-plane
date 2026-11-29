@@ -1,12 +1,8 @@
-// context-sessions.js tracks non-intensive contexts so every mode accrues
-// outcome history, not only competitive gaming sessions.
 import fs from "node:fs/promises";
 import { contextSessionsPath, dataDir } from "./config.js";
 import { actionableCrashesDuringSession } from "./sessions.js";
 import { finalizeThermalOutcome, updateThermalOutcome } from "./thermal-hierarchy.js";
 
-// Labels we track as their own sessions, mapped to the learning profile id.
-// Competitive gaming sessions are tracked by sessions.js.
 const TRACKED = {
   "Agentic Work": "agentic",
   "Media / Video": "balanced",
@@ -48,6 +44,10 @@ function compactProcesses(processes = [], limit = 50) {
     }));
 }
 
+function latestOpenSession(sessions) {
+  return [...sessions].reverse().find((session) => !session.endedAt);
+}
+
 export async function readContextSessions(limit = 5) {
   return (await readFile())
     .slice()
@@ -59,7 +59,7 @@ export async function startContextSession({ label, profile, telemetry = null }) 
   const sessions = await readFile();
   const active = sessions.find((session) => !session.endedAt);
   if (active && active.label === label) {
-    return active; // already tracking this context
+    return active;
   }
   const session = {
     id: `${profile}-${new Date().toISOString().replace(/[:.]/g, "")}`,
@@ -87,7 +87,7 @@ export async function sampleContextSessionThermals({ telemetry = null } = {}) {
     return null;
   }
   const sessions = await readFile();
-  const active = [...sessions].reverse().find((session) => !session.endedAt);
+  const active = latestOpenSession(sessions);
   if (!active) {
     return null;
   }
@@ -100,20 +100,18 @@ export async function sampleContextSessionThermals({ telemetry = null } = {}) {
 }
 
 export function scoreContextSession(session, telemetry, policy) {
-  // Generic, profile-agnostic smoothness/stability score (0-100).
   let score = 100;
   score -= Math.min(60, (session.crashes?.length || 0) * 30);
   score -= Math.min(20, (policy?.offenders?.length || 0) * 4);
   if (policy?.health?.state === "Strained") score -= 25;
   else if (policy?.health?.state === "Warm") score -= 8;
   score -= Math.min(30, Number(session.thermal?.penalty) || 0);
-  // Brief contexts carry less weight but still count once established.
   return Math.max(0, score);
 }
 
 export async function endContextSession({ telemetry = null, policy = null } = {}) {
   const sessions = await readFile();
-  const active = [...sessions].reverse().find((session) => !session.endedAt);
+  const active = latestOpenSession(sessions);
   if (!active) {
     return null;
   }
@@ -131,8 +129,6 @@ export async function endContextSession({ telemetry = null, policy = null } = {}
   active.outcomeScore = scoreContextSession(active, telemetry, policy);
   active.status = active.crashes.length ? "needs-review" : "completed";
   await writeFile(sessions.slice(-30));
-  // Sessions shorter than 20s are too noisy to learn from; record but don't
-  // feed learning (the observer checks this flag).
   active.tooShortToLearn = active.durationSeconds < 20;
   return active;
 }

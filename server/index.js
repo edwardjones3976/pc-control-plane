@@ -170,11 +170,31 @@ async function serveStatic(req, res) {
   }
 }
 
+function managedProbeAuthorize(probeKey) {
+  return (req) => {
+    const supplied = req.headers["x-pc-probe-key"];
+    return (
+      typeof supplied === "string" &&
+      /^[a-f0-9]{64}$/.test(supplied) &&
+      timingSafeEqual(Buffer.from(supplied), Buffer.from(probeKey))
+    );
+  };
+}
+
+async function assertManagedDirectories() {
+  for (const variable of ["PC_CONTROL_DATA_DIR", "PC_CONTROL_OWNERSHIP_DIR"]) {
+    const directory = path.resolve(process.env[variable]);
+    const info = await fs.lstat(directory).catch(() => null);
+    const resolved = info?.isDirectory() ? await fs.realpath(directory).catch(() => null) : null;
+    if (!resolved || path.relative(directory, resolved) !== "") {
+      console.error(`${variable} must be an existing directory, not a link.`);
+      process.exit(1);
+    }
+  }
+}
+
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || `${host}:${port}`}`);
-  // Only the active (newest) window may issue commands. Reject mutations from a
-  // superseded window so multiple windows can't interrupt or conflict with each
-  // other. GET/read routes stay open.
   if (req.method === "POST") {
     const sid = req.headers["x-pc-session"] || "";
     if (!isActiveSession(sid)) {
@@ -648,17 +668,7 @@ if (isMain && process.argv.includes("--read-engine-state")) {
     console.error("Managed startup requires a valid loopback listener.");
     process.exit(1);
   }
-  if (managed) {
-    for (const variable of ["PC_CONTROL_DATA_DIR", "PC_CONTROL_OWNERSHIP_DIR"]) {
-      const directory = path.resolve(process.env[variable]);
-      const info = await fs.lstat(directory).catch(() => null);
-      const resolved = info?.isDirectory() ? await fs.realpath(directory).catch(() => null) : null;
-      if (!resolved || path.relative(directory, resolved) !== "") {
-        console.error(`${variable} must be an existing directory, not a link.`);
-        process.exit(1);
-      }
-    }
-  }
+  if (managed) await assertManagedDirectories();
   registerFatalHandlers();
   try {
     if (!["127.0.0.1", "::1", "localhost"].includes(host)) throw new Error("Only a loopback listener is supported.");
@@ -671,11 +681,7 @@ if (isMain && process.argv.includes("--read-engine-state")) {
         mode: readOnly ? "read-only" : "worker",
         observer: { running: getObserverState().running === true }
       }) : undefined,
-      authorize: managed ? (req) => {
-        const supplied = req.headers["x-pc-probe-key"];
-        return typeof supplied === "string" && /^[a-f0-9]{64}$/.test(supplied) &&
-            timingSafeEqual(Buffer.from(supplied), Buffer.from(probeKey));
-      } : undefined
+      authorize: managed ? managedProbeAuthorize(probeKey) : undefined
     });
     engine = createEngineLifecycle({
       acquire: acquireLockWithRetry,

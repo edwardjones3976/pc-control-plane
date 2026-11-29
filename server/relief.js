@@ -1,13 +1,4 @@
-// Learning governance for conservative relief/diagnostic actions.
-//
-// Pure helpers (no I/O) so they can be unit-tested; system.js owns persistence.
-//
-// Principle: run an action only under real pressure, then record whether it
-// actually helped. If it repeatedly fails to help — e.g. committed/leaked memory
-// a working-set trim cannot reclaim, or repeated diagnostics that find nothing
-// actionable — arm a bounded backoff so autonomy stops spinning. Effective runs
-// clear the backoff. Learning can only suppress or delay; it can never make an
-// action more aggressive or skip the pressure gate.
+// Pure relief learning: pressure gates, efficacy samples, suppress-only backoff (system.js persists).
 
 export const RELIEF_TUNING = Object.freeze({
   maxSamples: 12,
@@ -40,9 +31,6 @@ export function normalizeReliefStore(store = {}) {
   return { ram: norm("ram"), cpu: norm("cpu"), network: norm("network"), gpu: norm("gpu") };
 }
 
-// Did a relief/diagnostic run actually help? RAM: freed >= threshold MB. CPU/GPU:
-// pressure eased by enough points. Network diagnosis: found at least one useful
-// issue/action signal while pressure was present.
 export function isReliefEffective(kind, metric) {
   if (kind === "ram") return Number(metric) >= RELIEF_TUNING.ram.effectiveFreedMB;
   if (kind === "cpu") return Number(metric) >= RELIEF_TUNING.cpu.effectiveEasedPct;
@@ -67,7 +55,6 @@ export function recordReliefSample(store, kind, { metric = 0, at = new Date().to
   return next;
 }
 
-// Decide whether autonomy may run a relief of `kind` right now.
 export function evaluateReliefGate(store, kind, { now = Date.now(), pressure = 0, lastRunAt = null, influence = true } = {}) {
   const tuning = RELIEF_TUNING[kind];
   if (!tuning) return { allowed: false, reason: "unknown relief kind" };

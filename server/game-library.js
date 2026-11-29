@@ -1,4 +1,3 @@
-// game-library.js — local game index, owner verdicts, and per-title learning.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
@@ -8,11 +7,9 @@ import { gameKeyFor, isNonGameExe, normalizePath } from "./game-identity.js";
 export const GAME_LIBRARY_SCHEMA = "pc-control-plane-game-library/v1";
 export const gameLibraryPath = path.join(dataDir, "game-library.json");
 
-// A library changes on the order of weeks; a scan costs ~1.3s. Refresh lazily.
 const SCAN_TTL_MS = Number(process.env.PC_CONTROL_GAME_SCAN_TTL_MS || 12 * 60 * 60 * 1000);
 const MAX_SAMPLES = 20;
 
-// Folder names too generic to identify anything, excluded from segment matching.
 const GENERIC_DIR_NAMES = new Set([
   "bin", "bin64", "binaries", "win64", "win32", "game", "games", "apps", "data",
   "temp", "tmp", "new folder", "desktop", "downloads", "documents", "users",
@@ -20,16 +17,11 @@ const GENERIC_DIR_NAMES = new Set([
   "build", "content", "client", "launcher", "redist", "engine"
 ]);
 
-// ---------------------------------------------------------------------------
-// THE COMPETITIVE PRIOR — the learner's starting perspective, and why it is not
 export const COMPETITIVE_PRIOR = Object.freeze({
   id: "competitive-prior",
   startingStance: "engage-on-activity",
-  // Cheap: two consistent fast ramps and a title earns Competitive from launch.
   minSamplesToPromote: 2,
   promoteWarmupSec: 45,
-  // Expensive: demoting below Competitive needs a real sample count AND a real
-  // margin, so ordinary run-to-run noise can never argue a game down.
   minSamplesToDemote: 6,
   demoteScoreMargin: 12,
   note: "Asymmetric by design: a missed frame is unrecoverable, extra heat is not."
@@ -60,8 +52,6 @@ export function cleanTitleEntries(titles = {}) {
   for (const [key, entry] of Object.entries(titles && typeof titles === "object" ? titles : {})) {
     const pathKey = String(key || "").startsWith("path:") ? String(key).slice(5) : "";
     const exe = pathKey ? pathKey.split("\\").filter(Boolean).pop() || "" : "";
-    // Helper verdicts are allowed only when the owner explicitly marked them.
-    // Learned launcher/WebView samples are noise and must not drive per-title trials.
     if (exe && isNonGameExe(exe) && !entry?.userVerdict) {
       continue;
     }
@@ -109,12 +99,6 @@ export function __resetGameLibraryCache() {
   cache = { value: null, at: 0 };
 }
 
-// ---------------------------------------------------------------------------
-// Scan
-// ---------------------------------------------------------------------------
-// One PowerShell pass over every install source. Everything is wrapped so a
-// missing store, a permission error, or an unreadable manifest degrades to
-// "fewer titles found", never to a thrown scan.
 const SCAN_SCRIPT = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
 $titles  = @()
@@ -253,8 +237,6 @@ function runPowerShell(script, timeoutMs = 60000) {
   });
 }
 
-// PowerShell's ConvertTo-Json emits a BARE OBJECT for a single-item collection.
-// Same hazard that broke telemetry.processes; normalize every list defensively.
 function asArray(value) {
   if (Array.isArray(value)) return value;
   if (value && typeof value === "object") return [value];
@@ -283,8 +265,6 @@ export async function scanGameLibrary({ force = false } = {}) {
     return writeGameLibrary({ ...existing, scanOk: false, scanError: `unparseable scan output: ${error.message}`, scannedAt: new Date().toISOString() });
   }
 
-  // Merge, never replace: the owner's verdicts and everything learned are ours,
-  // not the scanner's, and a store being temporarily unreadable must not drop them.
   const titles = { ...existing.titles };
   const installDirs = [];
   for (const dir of asArray(parsed.installDirs)) {
@@ -316,9 +296,6 @@ export async function scanGameLibrary({ force = false } = {}) {
     scanError: null,
     roots: asArray(parsed.roots).map((r) => String(r)),
     gameConfigStorePaths: asArray(parsed.gameConfigStorePaths).map((p) => normalizePath(p)),
-    // Bare folder names from Game Bar ("tekken 8", "assettocorsa"). Matched as a
-    // path SEGMENT, never as a prefix -- and only when specific enough to mean
-    // something, so a generic folder name can never launder a non-game into a game.
     gameConfigStoreDirs: asArray(parsed.gameConfigStoreDirs)
       .map((d) => String(d || "").trim().toLowerCase())
       .filter((d) => d.length >= 4 && !GENERIC_DIR_NAMES.has(d)),
@@ -327,9 +304,6 @@ export async function scanGameLibrary({ force = false } = {}) {
   });
 }
 
-// ---------------------------------------------------------------------------
-// Owner verdicts — decisive, permanent, and reversible by the owner alone.
-// ---------------------------------------------------------------------------
 export async function markGameVerdict({ key = null, path: exePath = null, name = null, verdict = null, title = null } = {}) {
   const resolvedKey = key || gameKeyFor({ path: exePath, name });
   if (!resolvedKey) return { ok: false, error: "no identifiable process" };
@@ -354,19 +328,12 @@ export async function markGameVerdict({ key = null, path: exePath = null, name =
   return { ok: true, key: resolvedKey, verdict };
 }
 
-// ---------------------------------------------------------------------------
-// Per-title learning under the competitive prior.
-// ---------------------------------------------------------------------------
 
-// PURE. Given a title's history, what should happen the moment it launches?
-// Recognition is never in question here — a confirmed game is a game from the
-// instant its process exists. This decides only WHEN Competitive engages.
 export function decideLaunchStance(entry = null, prior = COMPETITIVE_PRIOR) {
   const learning = entry?.learning || {};
   const warmups = Array.isArray(learning.warmupSamples) ? learning.warmupSamples.filter((n) => Number.isFinite(n)) : [];
   const outcomes = Array.isArray(learning.outcomes) ? learning.outcomes : [];
 
-  // Demotion first, because it is the claim that must clear the higher bar.
   const competitive = outcomes.filter((o) => o.modeId === "competitive" && Number.isFinite(Number(o.score)));
   const alternative = outcomes.filter((o) => o.modeId && o.modeId !== "competitive" && Number.isFinite(Number(o.score)));
   if (alternative.length >= prior.minSamplesToDemote && competitive.length >= 1) {
@@ -383,8 +350,6 @@ export function decideLaunchStance(entry = null, prior = COMPETITIVE_PRIOR) {
     }
   }
 
-  // Promotion: consistently fast to real play means the menu wait is not worth
-  // holding Balanced through.
   if (warmups.length >= prior.minSamplesToPromote) {
     const sorted = [...warmups].sort((a, b) => a - b);
     const median = sorted[Math.floor(sorted.length / 2)];
@@ -412,7 +377,6 @@ function bounded(list, value) {
   return [...(Array.isArray(list) ? list : []), value].slice(-MAX_SAMPLES);
 }
 
-// Seconds from "process appeared" to "actually rendering". Feeds promotion.
 export async function recordGameWarmup({ key = null, seconds = null, title = null } = {}) {
   const value = Number(seconds);
   if (!key || !Number.isFinite(value) || value < 0) return null;
@@ -435,13 +399,6 @@ export async function recordGameWarmup({ key = null, seconds = null, title = nul
   return next.learning.stance;
 }
 
-// A finished session's outcome, tagged with the mode it ran in and the reasoning
-// that justified that mode. Feeds the (deliberately expensive) demotion test.
-// Outcomes now also carry the
-// per-title THERMAL FINGERPRINT (owner: "Tekken 8 and Marvel Rivals are different
-// animals") and the °C-at-engagement samples from thermal banking, so each title's
-// band behavior can be tuned from its own record instead of one Competitive-wide
-// compromise.
 export async function recordGameOutcome({ key = null, modeId = null, score = null, rationaleId = COMPETITIVE_PRIOR.id, thermal = null } = {}) {
   const value = Number(score);
   if (!key || !modeId || !Number.isFinite(value)) return null;
@@ -462,9 +419,6 @@ export async function recordGameOutcome({ key = null, modeId = null, score = nul
   return next.learning.stance;
 }
 
-// Pure. Rolling per-title thermal aggregate: session peaks plus the thermal-banking
-// stat (°C at the moment play engaged — lower is better; it means the pre-cool in
-// queue/lobby worked and boost clocks have the most headroom when the fight starts).
 export function mergeThermalFingerprint(profile = null, sample = {}) {
   const prior = profile && typeof profile === "object" ? profile : { sessions: 0 };
   const n = Number(prior.sessions) || 0;
@@ -488,10 +442,6 @@ export function mergeThermalFingerprint(profile = null, sample = {}) {
   };
 }
 
-// Pure. A title that repeatedly runs its CPU near the gaming warm line earns a
-// "warm-title" tag. DOWNWARD-ONLY: the resolver may use it to ease sooner when a
-// warm reading appears; it never blocks the climb on a cool box (rule 27d — the
-// prior stays supreme, the thermal hierarchy stays supreme over the prior).
 export function titleThermalBias(entry = null, { warmLineC = 90, minSessions = 3 } = {}) {
   const profile = entry?.learning?.thermalProfile;
   if (!profile || Number(profile.sessions) < minSessions) return { state: "unknown" };
@@ -502,18 +452,10 @@ export function titleThermalBias(entry = null, { warmLineC = 90, minSessions = 3
   return { state: "neutral", cpuMaxAvgC: Number.isFinite(cpuAvg) ? cpuAvg : null };
 }
 
-// ---------------------------------------------------------------------------
-// SILENT BAND TRIAL —
-// "the rig experiments on itself" (owner-approved, silent). During Competitive
-// play the ceiling alternates between tier 3 (04 High) and tier 4 (05 Ultra) per
-// SESSION, and measured 1% lows decide. Ties go to 05: demotion from the prior's
-// preferred tier must be EARNED by a clear margin, never drifted into by noise
-// (same asymmetry as rule 27d). A decision re-opens after 30 days.
-// ---------------------------------------------------------------------------
 export const BAND_TRIAL = Object.freeze({
   arms: [3, 4],
   minSamplesPerArm: 4,
-  marginPct: 3,           // 04 must beat 05's 1% lows by >3% to win a demotion
+  marginPct: 3,
   redecideAfterDays: 30
 });
 
@@ -535,7 +477,6 @@ export function decideBandTrial(entry = null, trial = BAND_TRIAL, nowMs = Date.n
     const m3 = median(s3);
     const m4 = median(s4);
     if (m3 != null && m4 != null) {
-      // 04 wins only by beating 05 clearly; anything else keeps the prior's 05.
       const tier = m3 > m4 * (1 + trial.marginPct / 100) ? 3 : 4;
       const reason = tier === 3
         ? `04 High measured better 1% lows than 05 (${m3} vs ${m4} fps median across ${s3.length}+${s4.length} sessions) — running this title at 04.`
@@ -543,7 +484,6 @@ export function decideBandTrial(entry = null, trial = BAND_TRIAL, nowMs = Date.n
       return { active: false, tier, reason, decided: true, samples: { t3: s3.length, t4: s4.length } };
     }
   }
-  // Still trialling: run the arm with fewer samples; ties run the prior's 05 first.
   const arm = s4.length <= s3.length ? 4 : 3;
   return {
     active: true,
@@ -572,7 +512,6 @@ export async function recordBandTrialSample({ key = null, tier = null, p1LowFps 
     key,
     learning: { ...learning, bandTrial: { ...data, samples } }
   };
-  // Re-decide with the new sample; persist a concluded decision.
   const decision = decideBandTrial(next);
   if (decision.decided) {
     next.learning.bandTrial.decidedTier = decision.tier;
@@ -583,8 +522,6 @@ export async function recordBandTrialSample({ key = null, tier = null, p1LowFps 
   return decision;
 }
 
-// ---------------------------------------------------------------------------
-// Flip-optimization
 export async function enrollFlipOptimization({ key = null, path: exePath = null } = {}) {
   if (process.platform !== "win32" || !key || !exePath) return { ok: false, skipped: true };
   const library = await readGameLibrary();
@@ -613,7 +550,6 @@ Write-Output 'set'
   return { ok: result.ok, action: result.out || null, error: result.error };
 }
 
-// What the rest of the system asks for: the index plus this title's stance.
 export async function gameLibrarySnapshot() {
   const library = await readGameLibrary();
   const titles = Object.values(library.titles);
@@ -641,4 +577,3 @@ export async function gameLibrarySnapshot() {
       .sort((a, b) => (b.launches - a.launches) || String(a.title || a.key).localeCompare(String(b.title || b.key)))
   };
 }
-// 

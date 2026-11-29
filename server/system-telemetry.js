@@ -1,0 +1,340 @@
+import { getMode } from "./policy.js";
+import { classifyThermalState } from "./thermal-hierarchy.js";
+import { POWER_LADDER } from "./power-adaptive.js";
+
+export const EXTENDED_IDLE_MS = Number(process.env.PC_CONTROL_EXTENDED_IDLE_MS || 60 * 60 * 1000);
+export const STATUS_AUDIT_LIMIT = Number(process.env.PC_CONTROL_STATUS_AUDIT_LIMIT || 400);
+const STATUS_AUDIT_DETAIL_CHARS = Number(process.env.PC_CONTROL_STATUS_AUDIT_DETAIL_CHARS || 600);
+
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+export function formatDurationSummary(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  if (value < 60_000) {
+    return `${Math.max(1, Math.round(value / 1000))}s`;
+  }
+  if (value < 60 * 60_000) {
+    return `${Math.round(value / 60_000)}m`;
+  }
+  return `${Math.round(value / (60 * 60_000))}h`;
+}
+export function normalizeInputTelemetry(input = {}, { nowMs = Date.now(), thresholdMs = EXTENDED_IDLE_MS } = {}) {
+  const available = input?.available !== false && (
+    Number.isFinite(Number(input?.idleMs)) ||
+    Number.isFinite(Number(input?.idleSeconds)) ||
+    Number.isFinite(Number(input?.idleMinutes))
+  );
+  const threshold = Number.isFinite(Number(thresholdMs)) && Number(thresholdMs) > 0
+    ? Number(thresholdMs)
+    : EXTENDED_IDLE_MS;
+  if (!available) {
+    return {
+      available: false,
+      idleMs: null,
+      idleSeconds: null,
+      idleMinutes: null,
+      lastInputAt: null,
+      thresholdMs: threshold,
+      isExtendedIdle: false,
+      error: input?.error || "Input idle telemetry unavailable."
+    };
+  }
+  const idleMs = Number.isFinite(Number(input.idleMs))
+    ? Number(input.idleMs)
+    : Number.isFinite(Number(input.idleSeconds))
+      ? Number(input.idleSeconds) * 1000
+      : Number(input.idleMinutes) * 60 * 1000;
+  const safeIdleMs = Math.max(0, Math.round(idleMs));
+  const suppliedLastInput = input.lastInputAt ? Date.parse(input.lastInputAt) : NaN;
+  const lastInputAt = Number.isFinite(suppliedLastInput)
+    ? new Date(suppliedLastInput).toISOString()
+    : new Date(Math.max(0, Number(nowMs) - safeIdleMs)).toISOString();
+  return {
+    available: true,
+    idleMs: safeIdleMs,
+    idleSeconds: Math.round(safeIdleMs / 1000),
+    idleMinutes: Math.round((safeIdleMs / 60_000) * 10) / 10,
+    lastInputAt,
+    thresholdMs: threshold,
+    isExtendedIdle: safeIdleMs >= threshold,
+    error: null
+  };
+}
+
+export function buildInactivityStatus({ telemetry = {}, observer = {}, nowMs = Date.now(), thresholdMs = EXTENDED_IDLE_MS } = {}) {
+  const input = normalizeInputTelemetry(telemetry.input || {}, { nowMs, thresholdMs });
+  const returnMode = observer.idleReturnMode || null;
+  const active = Boolean(input.available && input.isExtendedIdle);
+  return {
+    ...input,
+    active,
+    returnMode,
+    returnModeLabel: returnMode ? getMode(returnMode).label : null,
+    storedAt: observer.idleReturnModeStoredAt || null,
+    overdriveRestoreBlocked: Boolean(observer.idleReturnOverdriveBlocked),
+    summary: input.available
+      ? active
+        ? `Idle for ${Math.round(input.idleMinutes)} min; normal power remains available`
+        : `Watching (${Math.round(input.idleMinutes)} min idle)`
+      : "Input idle telemetry unavailable",
+    detail: input.available
+      ? active
+        ? "Inactivity does not select Conservative or emergency power saving."
+        : `Extended inactivity starts after ${Math.round(input.thresholdMs / 60_000)} minutes without keyboard/mouse input.`
+      : input.error
+  };
+}
+
+export function summarizeFanTelemetry(fans = {}, host = {}) {
+  const rpmRows = Array.isArray(fans.rpm) ? fans.rpm : [];
+  const controlRows = Array.isArray(fans.controls) ? fans.controls : [];
+  const fanCount = Number.isFinite(Number(fans.count)) ? Number(fans.count) : rpmRows.length;
+  const controlCount = Number.isFinite(Number(fans.controlCount)) ? Number(fans.controlCount) : controlRows.length;
+  const maxRpmValue = Number(fans.maxRpm);
+  const averageRpmValue = Number(fans.averageRpm);
+  const maxRpm = Number.isFinite(maxRpmValue) ? maxRpmValue : null;
+  const averageRpm = Number.isFinite(averageRpmValue) ? averageRpmValue : null;
+  const source = fans.source || (
+    rpmRows[0]?.source ||
+    controlRows[0]?.source ||
+    null
+  );
+  if (fanCount > 0 || controlCount > 0) {
+    const summaryParts = [];
+    if (fanCount > 0) {
+      summaryParts.push(`${fanCount} fan${fanCount === 1 ? "" : "s"}`);
+    }
+    if (maxRpm) {
+      summaryParts.push(`max ${Math.round(maxRpm)} RPM`);
+    } else if (controlCount > 0) {
+      summaryParts.push(`${controlCount} PWM`);
+    }
+    const detailParts = ["Read-only fan telemetry is available."];
+    if (averageRpm) detailParts.push(`Average ${Math.round(averageRpm)} RPM.`);
+    if (source) detailParts.push(`Source: ${source}.`);
+    detailParts.push("The app observes fans but does not control fan curves or firmware.");
+    return {
+      state: "ok",
+      ok: true,
+      summary: summaryParts.join(" / ") || "Available",
+      detail: detailParts.join(" ")
+    };
+  }
+  const note = fans.note || (
+    host.elevated === false
+      ? "Fan RPM/PWM may require the elevated launcher or a sensor agent."
+      : "This board/controller did not expose fan RPM/PWM sensors."
+  );
+  return {
+    state: "info",
+    ok: true,
+    summary: "Not exposed",
+    detail: `${note} This is informational; the app still uses CPU/GPU/VRAM/storage temperatures for safety.`
+  };
+}
+
+export function buildReadinessSummary({ telemetry = {}, observer = {}, adapters = {}, drift = [], frameTooling = null } = {}) {
+  const temperatures = telemetry.temperatures || {};
+  const system = telemetry.system || {};
+  const host = telemetry.host || {};
+  const fans = telemetry.fans || {};
+  const gpu = telemetry.gpu || null;
+  const staleAge = formatDurationSummary(telemetry.seedAgeMs);
+  const powerPlans = telemetry.power?.plans || [];
+  const planNames = new Set(powerPlans.map((plan) => plan?.name).filter(Boolean));
+  const missingPlans = POWER_LADDER.filter((name) => !planNames.has(name));
+  const warningDrift = drift.filter((entry) => entry?.state !== "info");
+  const hasCpuTemp = finiteNumber(system.cpuTempC) || finiteNumber(system.systemTempC) ||
+    finiteNumber(temperatures.cpuC) || finiteNumber(temperatures.systemC);
+  const hasMemoryTemp = finiteNumber(system.memoryTempC) || finiteNumber(temperatures.memoryC);
+  const hasGpuTemp = finiteNumber(gpu?.temperatureC) || finiteNumber(temperatures.gpuC);
+  const hasStorageTemp = finiteNumber(system.storageTempC) || finiteNumber(temperatures.storageC);
+  const sensorsNeedElevation = host.elevated === false;
+  const cpuSensorKnownUnavailable = !hasCpuTemp && (
+    Boolean(temperatures.librarySource) ||
+    /not exposed|did not expose|invalid 0 C/i.test(String(temperatures.note || ""))
+  );
+  const thermalState = classifyThermalState(telemetry);
+  const inactivity = buildInactivityStatus({ telemetry, observer });
+  const fanTelemetry = summarizeFanTelemetry(fans, host);
+  const thermalStateLevel =
+    thermalState.severity === "critical" ? "fail" :
+      ["hot", "warm"].includes(thermalState.severity) ? "warn" :
+        thermalState.available ? "ok" : "info";
+  const items = [
+    {
+      key: "telemetryFreshness",
+      label: "Telemetry Freshness",
+      state: telemetry.stale ? "warn" : "ok",
+      ok: !telemetry.stale,
+      summary: telemetry.stale ? `Cached${staleAge ? ` ${staleAge}` : ""}` : "Live",
+      detail: telemetry.stale
+        ? "Read-only dashboard status is using the last persisted telemetry snapshot while a fresh capture finishes."
+        : `Captured ${telemetry.capturedAt || "pending"}${finiteNumber(telemetry.captureDurationMs) ? ` in ${(telemetry.captureDurationMs / 1000).toFixed(1)}s` : ""}.`
+    },
+    {
+      key: "observer",
+      label: "Observer",
+      state: observer.running ? "ok" : "fail",
+      ok: Boolean(observer.running),
+      summary: observer.running ? "Connected" : "Disconnected",
+      detail: observer.running ? `Last tick ${observer.lastTickAt || "pending"}` : observer.lastError || "Observer loop is not running."
+    },
+    {
+      key: "inactivity",
+      label: "Inactivity",
+      state: inactivity.available ? "ok" : "info",
+      ok: true,
+      summary: inactivity.available
+        ? inactivity.active
+          ? `Idle ${Math.round(inactivity.idleMinutes)}m`
+          : "Watching"
+        : "Unavailable",
+      detail: inactivity.detail
+    },
+    {
+      key: "powerPlans",
+      label: "Power Plans",
+      state: missingPlans.length ? "fail" : "ok",
+      ok: missingPlans.length === 0,
+      summary: missingPlans.length ? `${missingPlans.length} missing` : "All five available",
+      detail: missingPlans.length ? `Missing: ${missingPlans.join(", ")}` : POWER_LADDER.join(" -> ")
+    },
+    {
+      key: "thermalHierarchy",
+      label: "Thermal Hierarchy",
+      state: thermalStateLevel,
+      ok: !["fail", "warn"].includes(thermalStateLevel),
+      summary: thermalState.available ? thermalState.summary : "No sensors",
+      detail: thermalState.available
+        ? `${thermalState.reason} Fixed thresholds; learning cannot override hot or critical limits.`
+        : "No valid thermal readings are available; start through the elevated launcher for CPU/storage sensors."
+    },
+    {
+      key: "fanTelemetry",
+      label: "Fan Telemetry",
+      state: fanTelemetry.state,
+      ok: fanTelemetry.ok,
+      summary: fanTelemetry.summary,
+      detail: fanTelemetry.detail
+    },
+    {
+      key: "gpuTelemetry",
+      label: "GPU Telemetry",
+      state: hasGpuTemp ? "ok" : "fail",
+      ok: hasGpuTemp,
+      summary: hasGpuTemp ? `${Math.round(gpu?.temperatureC ?? temperatures.gpuC)} C` : "Unavailable",
+      detail: hasGpuTemp ? `Source: ${temperatures.gpuSource || "nvidia-smi"}` : "GPU telemetry is required for thermal and power-limit guards."
+    },
+    ...(frameTooling ? [{
+      key: "frameTooling",
+      label: "Frame Timing",
+      state: frameTooling.available ? "ok" : "info",
+      ok: true,
+      summary: frameTooling.available ? "PresentMon" : "Proxy only",
+      detail: frameTooling.available
+        ? `PresentMon frame capture available${frameTooling.path ? ` at ${frameTooling.path}` : ""}.`
+        : "PresentMon was not found; FPS/session smoothness learning falls back to telemetry proxies until PresentMon is installed or PC_CONTROL_PRESENTMON points to it."
+    }] : []),
+    {
+      key: "storageTelemetry",
+      label: "Storage SMART",
+      state: hasStorageTemp ? "ok" : "warn",
+      ok: hasStorageTemp,
+      summary: hasStorageTemp ? `${Math.round(system.storageTempC ?? temperatures.storageC)} C` : "Needs elevation",
+      detail: hasStorageTemp
+        ? `Source: ${temperatures.storageSource || "SMART"}${temperatures.storageName ? ` / ${temperatures.storageName}` : ""}`
+        : "Start PC Control Plane through the elevated launcher and approve UAC to read SMART drive temperatures."
+    },
+    {
+      key: "cpuTemperature",
+      label: "CPU Temperature",
+      state: hasCpuTemp ? "ok" : sensorsNeedElevation ? "warn" : cpuSensorKnownUnavailable ? "info" : "warn",
+      ok: hasCpuTemp || (!sensorsNeedElevation && cpuSensorKnownUnavailable),
+      summary: hasCpuTemp ? `${Math.round(system.cpuTempC ?? system.systemTempC ?? temperatures.cpuC ?? temperatures.systemC)} C` : sensorsNeedElevation ? "Needs elevation" : "n/a",
+      detail: hasCpuTemp
+        ? `Source: ${temperatures.cpuSource || temperatures.systemSource || "sensor"}`
+        : sensorsNeedElevation
+          ? "The service is not elevated; start with the elevated launcher to restore CPU sensor telemetry."
+          : temperatures.librarySource
+          ? "LibreHardwareMonitor is installed, but this hardware did not expose a valid CPU temperature reading."
+          : temperatures.note || "Install LibreHardwareMonitor/OpenHardwareMonitor if the firmware does not expose CPU temperature."
+    },
+    {
+      key: "memoryTemperature",
+      label: "RAM Temperature",
+      state: hasMemoryTemp ? "ok" : sensorsNeedElevation ? "warn" : "info",
+      ok: hasMemoryTemp || !sensorsNeedElevation,
+      summary: hasMemoryTemp ? `${Math.round(system.memoryTempC ?? temperatures.memoryC)} C` : sensorsNeedElevation ? "Needs elevation" : "n/a",
+      detail: hasMemoryTemp
+        ? `Source: ${temperatures.memorySource || "sensor"}${temperatures.memoryName ? ` / ${temperatures.memoryName}` : ""}`
+        : sensorsNeedElevation
+          ? "The service is not elevated; start with the elevated launcher to restore RAM sensor telemetry when the modules expose it."
+          : "RAM modules may not expose thermal sensors; this is informational when CPU/GPU/storage telemetry are available."
+    },
+    {
+      key: "adapterContracts",
+      label: "Adapter Contracts",
+      state: adapters.ok === false ? "fail" : "ok",
+      ok: adapters.ok !== false,
+      summary: adapters.ok === false ? `${adapters.errors?.length || 0} issue(s)` : "Valid",
+      detail: adapters.ok === false ? (adapters.errors || []).slice(0, 2).join(" | ") : "Rollback manifests and adapter contracts loaded."
+    },
+    {
+      key: "settingsDrift",
+      label: "Settings Drift",
+      state: warningDrift.length ? "warn" : drift.length ? "info" : "ok",
+      ok: warningDrift.length === 0,
+      summary: String(drift.length || 0),
+      detail: drift[0]?.label || "No outside changes detected."
+    }
+  ];
+  const failCount = items.filter((item) => item.state === "fail").length;
+  const warnCount = items.filter((item) => item.state === "warn").length;
+  const infoCount = items.filter((item) => item.state === "info").length;
+  return {
+    ok: failCount === 0,
+    state: failCount ? "blocked" : warnCount ? "degraded" : "ready",
+    summary: failCount
+      ? `${failCount} blocker(s), ${warnCount} warning(s)`
+      : warnCount
+        ? `${warnCount} warning(s)${infoCount ? `, ${infoCount} info` : ""}`
+        : infoCount
+          ? `Ready, ${infoCount} info`
+          : "Ready",
+    items
+  };
+}
+
+export function compactAuditForStatus(entries = [], {
+  limit = STATUS_AUDIT_LIMIT,
+  detailChars = STATUS_AUDIT_DETAIL_CHARS
+} = {}) {
+  const list = Array.isArray(entries) ? entries : [];
+  const capped = list.slice(0, Math.max(1, limit));
+  return capped.map((entry) => {
+    if (!entry || typeof entry !== "object" || entry.details == null) {
+      return entry;
+    }
+    let serialized;
+    try {
+      serialized = JSON.stringify(entry.details);
+    } catch {
+      // Unserializable details (cycles) must never break the status payload.
+      return { ...entry, details: null, detailsTruncated: true };
+    }
+    if (!serialized || serialized.length <= detailChars) {
+      return entry;
+    }
+    return {
+      ...entry,
+      details: { summary: `${serialized.slice(0, detailChars)}…`, bytes: serialized.length },
+      detailsTruncated: true
+    };
+  });
+}

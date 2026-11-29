@@ -1,13 +1,4 @@
-// live.js — SSE hub + tiered telemetry sampling.
-// Design: near-live updates with low resource cost.
-//   - Fast tier (no process spawns except nvidia-smi): in-process CPU% via os.cpus()
-//     deltas, RAM via os.totalmem/freemem, GPU via direct nvidia-smi exec.
-//     Cadence: 1.5s while a competitive gaming session is active, 3s otherwise.
-//   - Slow tier: full getStatus() snapshot (PowerShell capture, ledger, policy)
-//     is deliberately slower during competitive gaming. The fast tier keeps the
-//     visuals current; the full snapshot must not compete with gameplay CPU.
-//   - Both tiers run ONLY while at least one SSE client is connected.
-//     With no clients, the 30s observer loop is the only sampler.
+// SSE hub: fast in-process tier + slower full status while clients are connected.
 import os from "node:os";
 import { execFile } from "node:child_process";
 import { captureLiveSensorTelemetry, getStatus } from "./system.js";
@@ -36,11 +27,7 @@ function trackLiveTask(promise) {
   return promise;
 }
 
-// "Newest window wins": only one browser window/tab is the active control
-// session at a time. When a new window connects it claims control, the previous
-// session is retired (its live stream terminated and its commands rejected), and
-// a retired session can never reclaim — only a refresh, which mints a brand-new
-// session id, can take control again.
+// Newest browser tab owns control; retired session ids cannot reclaim without refresh.
 let activeSessionId = null;
 const retiredSessions = new Set();
 const MAX_RETIRED = 200;
@@ -72,8 +59,6 @@ export function getActiveSessionId() {
   return activeSessionId;
 }
 
-// A command is allowed only from the active session. Before any window has
-// claimed (e.g. headless API / tests) there is no active session, so allow it.
 export function isActiveSession(sid) {
   if (!activeSessionId) {
     return true;
@@ -162,8 +147,6 @@ function broadcast(event, data) {
         clients.delete(res);
         continue;
       }
-      // A disconnected/slow renderer must not accumulate unlimited snapshots.
-      // EventSource reconnects and receives a new complete status snapshot.
       if (res.writableLength > 256 * 1024) {
         clients.delete(res);
         res.destroy();
@@ -311,13 +294,10 @@ export function handleStream(req, res) {
 
   if (sid) {
     if (retiredSessions.has(sid)) {
-      // A previously-superseded window is (re)connecting — keep it inactive.
       sendSuperseded(res, "retired");
       return;
     }
     if (activeSessionId && sid !== activeSessionId) {
-      // A newer window claims control: retire the previous session and terminate
-      // every other live stream so only this window stays active.
       retire(activeSessionId);
       for (const other of [...clients]) {
         if (other.__sid !== sid) {
@@ -333,19 +313,11 @@ export function handleStream(req, res) {
   clients.add(res);
   startLoops();
 
-  // Send a full snapshot right away so the client never waits for the next tick.
   trackLiveTask(statusTick());
 
   const cleanup = () => {
     clients.delete(res);
-    // Release control when the
-    // owning window disconnects. Previously `activeSessionId` was set on claim and NEVER
-    // cleared, so once any browser window had taken control and then closed, every POST was
-    // rejected 409 "superseded" forever — with no window left to supersede it. That locked
-    // out the headless/API path (automation, recovery tooling, tests) until a new window
-    // happened to open, and it contradicted this module's own stated rule that "before any
-    // window has claimed there is no active session, so allow it". Newest-window-wins is
-    // unchanged while a window is actually connected.
+    // Clear control when the owning tab disconnects so headless/API paths work again.
     if (res.__sid && res.__sid === activeSessionId
       && ![...clients].some((client) => client.__sid === activeSessionId)) {
       activeSessionId = null;
@@ -356,8 +328,6 @@ export function handleStream(req, res) {
   res.on("error", cleanup);
 }
 
-// Called after any mutating API request so every connected client converges
-// on the post-action state without waiting for the next slow tick.
 export function notifyChange() {
   if (clients.size === 0 || stopping) {
     return;

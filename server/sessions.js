@@ -2,6 +2,9 @@ import fs from "node:fs/promises";
 import { dataDir, priorityAppSessionsPath } from "./config.js";
 import { finalizeThermalOutcome, updateThermalOutcome } from "./thermal-hierarchy.js";
 
+const SESSION_FILE_SCHEMA = "pc-control-plane-health-sessions/v2";
+const MAX_STORED_SESSIONS = 20;
+
 async function readSessionsFile() {
   try {
     const parsed = JSON.parse(await fs.readFile(priorityAppSessionsPath, "utf8"));
@@ -15,9 +18,13 @@ async function writeSessionsFile(sessions) {
   await fs.mkdir(dataDir, { recursive: true });
   await fs.writeFile(
     priorityAppSessionsPath,
-    `${JSON.stringify({ schema: "pc-control-plane-health-sessions/v2", sessions }, null, 2)}\n`,
+    `${JSON.stringify({ schema: SESSION_FILE_SCHEMA, sessions }, null, 2)}\n`,
     "utf8"
   );
+}
+
+async function persistSessions(sessions) {
+  await writeSessionsFile(sessions.slice(-MAX_STORED_SESSIONS));
 }
 
 function compactProcesses(processes = [], limit = 50) {
@@ -33,10 +40,14 @@ function compactProcesses(processes = [], limit = 50) {
     }));
 }
 
-// Session learning may only
-// consume a crash that policy correlated to this workload (or to the whole host)
-// and whose event timestamp falls inside this session. Previously every crash in
-// the rolling Windows event window was charged to every later session repeatedly.
+function firstOpenSession(sessions) {
+  return sessions.find((session) => !session.endedAt);
+}
+
+function latestOpenSession(sessions) {
+  return [...sessions].reverse().find((session) => !session.endedAt);
+}
+
 export function eventsDuringSession(session = {}, events = []) {
   const startedAt = Date.parse(String(session?.startedAt || ""));
   const endedAt = Date.parse(String(session?.endedAt || ""));
@@ -62,7 +73,7 @@ export async function readPriorityAppSessions(limit = 5) {
 
 export async function startPriorityAppSessionRecord({ source = "observer", profile = "competitive", discovery = null, telemetry = null, policy = null } = {}) {
   const sessions = await readSessionsFile();
-  const active = sessions.find((session) => !session.endedAt);
+  const active = firstOpenSession(sessions);
   if (active) {
     return active;
   }
@@ -86,7 +97,7 @@ export async function startPriorityAppSessionRecord({ source = "observer", profi
     status: "active"
   };
   sessions.push(session);
-  await writeSessionsFile(sessions.slice(-20));
+  await persistSessions(sessions);
   return session;
 }
 
@@ -95,7 +106,7 @@ export async function samplePriorityAppSessionThermals({ telemetry = null, polic
     return null;
   }
   const sessions = await readSessionsFile();
-  const active = [...sessions].reverse().find((session) => !session.endedAt);
+  const active = latestOpenSession(sessions);
   if (!active) {
     return null;
   }
@@ -103,13 +114,13 @@ export async function samplePriorityAppSessionThermals({ telemetry = null, polic
     modeId: active.profile || "competitive",
     foregroundActive: true
   });
-  await writeSessionsFile(sessions.slice(-20));
+  await persistSessions(sessions);
   return active.thermal;
 }
 
 export async function endPriorityAppSessionRecord({ telemetry = null, policy = null, restoreResult = null } = {}) {
   const sessions = await readSessionsFile();
-  const active = [...sessions].reverse().find((session) => !session.endedAt);
+  const active = latestOpenSession(sessions);
   if (!active) {
     return null;
   }
@@ -130,23 +141,21 @@ export async function endPriorityAppSessionRecord({ telemetry = null, policy = n
   active.restoreResult = restoreResult;
   active.outcomeScore = scorePriorityAppSession(active, telemetry, policy);
   active.status = active.crashes.length ? "needs-review" : "completed";
-  await writeSessionsFile(sessions.slice(-20));
+  await persistSessions(sessions);
   return active;
 }
 
-// Attach captured frame stats to the active session so the score reflects
-// real smoothness. Called by the observer once PresentMon data is available.
 export async function attachFrameStats(frameStats) {
   if (!frameStats || frameStats.available === false) {
     return null;
   }
   const sessions = await readSessionsFile();
-  const active = [...sessions].reverse().find((session) => !session.endedAt);
+  const active = latestOpenSession(sessions);
   if (!active) {
     return null;
   }
   active.frameStats = frameStats;
-  await writeSessionsFile(sessions.slice(-20));
+  await persistSessions(sessions);
   return active;
 }
 
@@ -157,16 +166,15 @@ export function scorePriorityAppSession(session, telemetry, policy) {
   if (policy?.health?.state === "Strained") score -= 20;
   score -= Math.min(30, Number(session.thermal?.penalty) || 0);
 
-  // Real frame data, when available, replaces proxies as the smoothness signal.
-  const fs = session.frameStats;
-  if (fs && fs.available) {
-    if (Number.isFinite(fs.p1LowFps)) {
-      if (fs.p1LowFps < 60) score -= 25;
-      else if (fs.p1LowFps < 90) score -= 12;
-      else if (fs.p1LowFps < 120) score -= 4;
+  const frameStats = session.frameStats;
+  if (frameStats && frameStats.available) {
+    if (Number.isFinite(frameStats.p1LowFps)) {
+      if (frameStats.p1LowFps < 60) score -= 25;
+      else if (frameStats.p1LowFps < 90) score -= 12;
+      else if (frameStats.p1LowFps < 120) score -= 4;
     }
-    if (Number.isFinite(fs.stutterRatio)) {
-      score -= Math.min(20, Math.round(fs.stutterRatio * 100));
+    if (Number.isFinite(frameStats.stutterRatio)) {
+      score -= Math.min(20, Math.round(frameStats.stutterRatio * 100));
     }
   }
   return Math.max(0, Math.min(100, score));

@@ -130,12 +130,23 @@ test("missing, mismatched, disconnected and superseded status disables controls"
   assert.match(html, /id="lockModeControl" type="checkbox" disabled aria-describedby="powerControlHint"/);
 });
 
-const source = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const source = [
+  "app.js",
+  "app-state.js",
+  "app-dom.js",
+  "app-session.js",
+  "app-shell.js",
+  "app-status.js",
+  "app-controls.js",
+  "app-why.js"
+].map((name) => readFileSync(new URL(`../public/${name}`, import.meta.url), "utf8")).join("\n");
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 function functionSource(name) {
-  const start = source.search(new RegExp(`(?:async )?function ${name}\\(`));
+  const start = source.search(new RegExp(`(?:export )?(?:async )?function ${name}\\(`));
   assert.notEqual(start, -1);
-  return source.slice(start, source.indexOf("\n}", start) + 2);
+  return source
+    .slice(start, source.indexOf("\n}", start) + 2)
+    .replace(/^export\s+/m, "");
 }
 function fixture() {
   return {
@@ -172,7 +183,9 @@ function harness(status = fixture(), respond) {
     } })
   });
   const helpers = ["powerTierFromPlanName", "powerShort", "escapeHtml", "doAction"].map(functionSource).join("\n");
-  const powerCode = source.slice(source.indexOf("const POWER_TIER_SHORT"), source.indexOf("function autonomyTone"));
+  const powerCode = source
+    .slice(source.indexOf("const POWER_TIER_SHORT"), source.indexOf("function autonomyTone"))
+    .replace(/^export\s+/gm, "");
   vm.runInContext(helpers + "\n" + powerCode + `
     function setBusy(value) { state.busy = value; renderPowerControls(); }
     function render() { renderPowerControls(); }

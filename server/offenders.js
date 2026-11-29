@@ -1,10 +1,5 @@
-// offenders.js — advisory offender tracking.
-// The current health policy does not automatically lower priority, suspend, or
-// close processes. It records contention so the UI can explain input stutter
-// without constraining the rest of the system.
-//
-// Older suspension records are still resumable so systems previously touched
-// by older builds can be returned to normal.
+// Advisory offender tracking: classifies contention for the UI only (no auto suspend).
+// resumeAllSuspended still clears legacy suspension records from older builds.
 import path from "node:path";
 import { dataDir } from "./config.js";
 import { appendAudit, readJson, runPowerShell, writeJson } from "./system.js";
@@ -13,9 +8,7 @@ const suspendedPath = path.join(dataDir, "suspended-offenders.json");
 const ladder = new Map(); // pid -> { name, sightings, stage, strikes, lastActionAt }
 const STAGE_LABELS = ["observe"];
 
-// Defense-in-depth: the executor maintains its own never-touch list even if
-// the upstream classifier mislabels something as an offender. System-critical
-// processes and the active priority app are never acted on, period.
+// Never-touch list: system processes and the active priority app.
 const NEVER_TOUCH_NAMES = new Set([
   "memory compression",
   "system",
@@ -44,7 +37,6 @@ function isNeverTouch(process, telemetry) {
   if (Number(process.pid) <= 100) {
     return true;
   }
-  // Never act on the active high-load workload itself.
   const priorityPid = Number(telemetry?.priorityApp?.process?.pid);
   if (Number.isFinite(priorityPid) && Number(process.pid) === priorityPid) {
     return true;

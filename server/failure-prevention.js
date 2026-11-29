@@ -1,3 +1,5 @@
+// Post-remediation recurrence prevention (after learn); suppress-only, no mode targeting.
+
 function activeProfiles(input = {}) {
   return Array.isArray(input.active) ? input.active : [];
 }
@@ -26,25 +28,25 @@ function routesFromRemediation(remediation = {}, fallbackProfiles = []) {
 }
 
 function preventionForRoute(route) {
-  if (route.recent) {
+  if (!route.recent) {
     return {
       profileId: route.profileId,
       label: route.label,
       severity: route.severity,
-      recent: true,
-      route: "post-remediation-recurrence-guard",
+      recent: false,
+      route: "learned-standby",
       autonomous: true,
-      reason: "After remediation, keep watching for recurrence and treat repeats with the same or more cautious handler."
+      reason: "Documented signature remains available as learned standby if the remediated pattern recurs."
     };
   }
   return {
     profileId: route.profileId,
     label: route.label,
     severity: route.severity,
-    recent: false,
-    route: "learned-standby",
+    recent: true,
+    route: "post-remediation-recurrence-guard",
     autonomous: true,
-    reason: "Documented signature remains available as learned standby if the remediated pattern recurs."
+    reason: "After remediation, keep watching for recurrence and treat repeats with the same or more cautious handler."
   };
 }
 
@@ -74,6 +76,7 @@ export function buildFailurePrevention({
       reason: `${route.label}: prevent recurrence after remediation by keeping the route active until verification clears.`
     });
   }
+
   if (suggestedGuardrail) {
     preventions.push({
       id: "learning.guardrail-prevention",
@@ -83,6 +86,7 @@ export function buildFailurePrevention({
       reason: `Learning prevents repeat bad outcomes by pausing auto-escalation into ${suggestedGuardrail.profileId}: ${suggestedGuardrail.reason}`
     });
   }
+
   if (heatProne) {
     preventions.push({
       id: "learning.thermal-prevention",

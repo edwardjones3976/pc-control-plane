@@ -41,9 +41,9 @@ internal sealed class EngineSupervisor : IDisposable
                 start.Environment.Remove(variable);
         start.Environment["PC_CONTROL_DATA_DIR"] = dataDirectory;
         start.Environment["PC_CONTROL_OWNERSHIP_DIR"] = ownershipDirectory;
-        // The live worker and legacy engine must not both acquire a listener.
-        start.Environment["PC_CONTROL_PORT"] = readOnly ? "0" :
-            EnginePort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        start.Environment["PC_CONTROL_PORT"] = readOnly
+            ? "0"
+            : EnginePort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var key = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
         start.Environment["PC_CONTROL_PROBE_KEY"] = key;
         return new EngineSupervisor(Process.Start(start) ?? throw new InvalidOperationException("Engine did not start."), key, readOnly);
@@ -61,25 +61,31 @@ internal sealed class EngineSupervisor : IDisposable
         var line = await child.StandardOutput.ReadLineAsync(deadline)
             ?? throw new IOException("The engine exited without a readiness record.");
         using var record = JsonDocument.Parse(line);
-        var root = record.RootElement;
+        int port = ParseReadyPort(record.RootElement, child.Id, readOnly);
+        outputDrain = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        return new UriBuilder("http", "127.0.0.1", port).Uri;
+    }
+
+    private static int ParseReadyPort(JsonElement root, int expectedPid, bool readOnly)
+    {
+        const string invalid = "Invalid engine readiness record.";
         if (root.ValueKind != JsonValueKind.Object ||
             !root.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.String ||
             schema.GetString() != "pc-control-plane-ready/v1" ||
             !root.TryGetProperty("pid", out var pid) || pid.ValueKind != JsonValueKind.Number ||
-            !pid.TryGetInt32(out var actual) || actual != child.Id ||
-            !root.TryGetProperty("port", out var port) || port.ValueKind != JsonValueKind.Number ||
-            !port.TryGetInt32(out var number) || number is < 1 or > 65535 ||
-            (!readOnly && number != EnginePort))
-            throw new InvalidDataException("Invalid engine readiness record.");
-        outputDrain = child.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-        return new UriBuilder("http", "127.0.0.1", number).Uri;
+            !pid.TryGetInt32(out var reportedPid) || reportedPid != expectedPid ||
+            !root.TryGetProperty("port", out var portElement) || portElement.ValueKind != JsonValueKind.Number ||
+            !portElement.TryGetInt32(out var port) || port is < 1 or > 65535 ||
+            (!readOnly && port != EnginePort))
+            throw new InvalidDataException(invalid);
+        return port;
     }
 
     internal async Task<int> StopAsync(CancellationToken deadline)
     {
         disconnect ??= child.StandardInput.DisposeAsync().AsTask();
         try { await disconnect; }
-        catch (IOException) { /* A closed pipe still requires exit readback. */ }
+        catch (IOException) { /* stdin already closed */ }
         await child.WaitForExitAsync(deadline);
         if (outputDrain is not null) await outputDrain.WaitAsync(deadline);
         return child.ExitCode;
@@ -176,7 +182,6 @@ internal sealed class EngineSupervisor : IDisposable
         }
         finally
         {
-            // Preserve evidence if shutdown or ownership is uncertain.
             if (exited && !File.Exists(Path.Combine(data.FullName, "server.lock.json")))
             {
                 foreach (var file in data.GetFiles()) file.Delete();

@@ -14,7 +14,7 @@ internal static class DesktopResidency
         if (!string.Equals(Path.GetFileName(executable), "PCControlPlane.exe", StringComparison.OrdinalIgnoreCase) ||
             !File.Exists(Path.Combine(AppContext.BaseDirectory, "PCControlPlane.dll")) ||
             !File.Exists(Path.Combine(AppContext.BaseDirectory, "public", "index.html")))
-            throw new IOException("Use a complete PCControlPlane.exe candidate with its DLL and public assets.");
+            throw new IOException("Ship PCControlPlane.exe with PCControlPlane.dll and public\\index.html.");
         return executable;
     }
 

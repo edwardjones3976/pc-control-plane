@@ -1,9 +1,4 @@
-// ml-decision-ledger.js - verified shadow loop for the autonomous governor.
-//
-// Level 3 ranked safe actions. Level 4 records those choices, verifies the
-// following health outcome, and turns repeated outcomes into conservative
-// prevention candidates. Execution still belongs to existing deterministic
-// handlers until Level 5 wiring is explicitly promoted.
+// Records governor choices, verifies post-action health, builds suppress-only prevention candidates.
 
 const STORE_SCHEMA = "pc-control-plane-ml-decision-ledger/v1";
 const MAX_PENDING = 12;

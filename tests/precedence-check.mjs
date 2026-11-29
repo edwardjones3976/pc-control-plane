@@ -75,10 +75,11 @@ check("layerOf(unknown) is null", layerOf("nope.js") === null);
 
 // 8) Documented gate / audit names actually appear in the source they cite.
 const systemSrc = read("server/system.js");
+const systemModeSrc = read("server/system-mode.js");
 const indexSrc = read("server/index.js");
 const resolverSrc = read("server/power-adaptive.js");
 const policySrc = read("server/policy.js");
-check("system.js defines safeAutoTarget", /function safeAutoTarget|safeAutoTarget\s*\(/.test(systemSrc));
+check("system-mode.js defines safeAutoTarget", /export function safeAutoTarget/.test(systemModeSrc));
 check("system.js has guardrail-capped audit", systemSrc.includes("learning.guardrail-capped"));
 check("system.js calls applyMode", systemSrc.includes("applyMode("));
 check("resolver has extendedIdle", resolverSrc.includes("extendedIdle"));

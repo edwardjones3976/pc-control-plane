@@ -3,8 +3,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { createComfortController } from "./desktop-comfort.js";
-export { desktopComfortPreset } from "./desktop-comfort.js";
 import {
   adapterManifests,
   validateAdapterManifests
@@ -139,6 +137,65 @@ import {
   readAuditWindow
 } from "./audit-archive.js";
 
+import {
+  ensureDataDir,
+  readJson,
+  writeJson,
+  runPowerShell,
+  runPowerShellScript,
+  spawnPowerShellScript
+} from "./system-io.js";
+import {
+  normalizeInputTelemetry,
+  buildInactivityStatus,
+  summarizeFanTelemetry,
+  buildReadinessSummary,
+  compactAuditForStatus,
+  STATUS_AUDIT_LIMIT,
+  EXTENDED_IDLE_MS,
+  formatDurationSummary
+} from "./system-telemetry.js";
+import {
+  defaultAutomations,
+  normalizeAutomations,
+  normalizeRuntimeState
+} from "./system-automations.js";
+import {
+  OVERDRIVE_LOCK_MS,
+  overdriveLockDecision,
+  overdriveLockStatus,
+  safeAutoTarget,
+  evaluateIdleReturnTarget,
+  sessionQualifiedTarget,
+  evaluateModeSwitchStability,
+  modeSwitchStabilityConfig,
+  evaluateCompetitiveModeAuthority,
+  isSafetyAutoTarget
+} from "./system-mode.js";
+import {
+  labIrqAudit,
+  labNetworkAdapters,
+  labRestartAdapter,
+  labIrqApply,
+  labIrqRevert,
+  labFrameCheck,
+  labGpuThieves,
+  labInterruptions,
+  labEcoCageAction,
+  labHzCheck,
+  labVramGuard,
+  labDriveBench,
+  normalizeMouseControlRequest,
+  labMouseStatus,
+  labMouseApply,
+  labMouseRestore,
+  getDesktopComfort,
+  setDesktopComfort,
+  tickDesktopComfort,
+  wireLabRuntime
+} from "./system-lab.js";
+
+
 const MAX_BUFFER = 1024 * 1024 * 8;
 const TELEMETRY_TIMEOUT_MS = Number(process.env.PC_CONTROL_TELEMETRY_TIMEOUT_MS || 45000);
 // A manual mode change holds off autonomous switching for 1 minute; after it
@@ -157,24 +214,6 @@ const MODE_SWITCH_STABILITY_CONFIRMATIONS = Math.max(1, Number(process.env.PC_CO
 const REST_MODE_RETURN_DWELL_MS = Number(process.env.PC_CONTROL_REST_MODE_RETURN_DWELL_MS || 2 * 60 * 1000);
 const REST_MODE_RETURN_CONFIRMATIONS = Math.max(2, Number(process.env.PC_CONTROL_REST_MODE_RETURN_CONFIRMATIONS || 3));
 const PLAN_APPLY_MAX_AGE_MS = Number(process.env.PC_CONTROL_PLAN_APPLY_MAX_AGE_MS || 5 * 60 * 1000);
-const EXTENDED_IDLE_MS = Number(process.env.PC_CONTROL_EXTENDED_IDLE_MS || 60 * 60 * 1000);
-// Owner spec 6: Overdrive is
-export const OVERDRIVE_LOCK_MS = Number(process.env.PC_CONTROL_OVERDRIVE_LOCK_MS || 20 * 60 * 1000);
-// Change sources that may ALWAYS leave Overdrive, lock or not. These are the deterministic
-// safety paths: crash/failure recovery, thermal emergencies, Strained health, and the
-// user's own panic restore. A lock must never be able to hold the machine in a hot state.
-const OVERDRIVE_LOCK_SAFETY_SOURCES = new Set([
-  "safety", "crash", "thermal", "failure", "panic", "restore", "recovery", "observer-safety"
-]);
-// The AUTONOMOUS actors the hold
-// applies to. Overdrive is user-only in both directions, so only these are held back from
-// switching away from it; an explicit human action is never refused. Kept as an exact
-// allow-list of agents (rather than "everything that isn't the user") so a new autonomous
-// caller is held by default only if it is registered here — and safeAutoTarget independently
-// refuses to leave Overdrive for workload reasons regardless.
-const OVERDRIVE_AGENT_SOURCES = new Set([
-  "observer", "auto", "autonomous", "governor", "ml", "ml-executor", "ml-governor", "convergence", "self-heal"
-]);
 const LHM_DISCOVERY_TTL_MS = Number(process.env.PC_CONTROL_LHM_DISCOVERY_TTL_MS || 10 * 60 * 1000);
 const LHM_DISCOVERY_MAX_ENTRIES = Number(process.env.PC_CONTROL_LHM_DISCOVERY_MAX_ENTRIES || 2500);
 const LHM_DISCOVERY_MAX_DEPTH = Number(process.env.PC_CONTROL_LHM_DISCOVERY_MAX_DEPTH || 7);
@@ -296,414 +335,9 @@ async function hydrateObserverContextFromActiveSession(contextLabel, trackedProf
   }
 }
 
-function finiteNumber(value) {
-  return typeof value === "number" && Number.isFinite(value);
-}
 
-function formatDurationSummary(ms) {
-  const value = Number(ms);
-  if (!Number.isFinite(value) || value < 0) {
-    return null;
-  }
-  if (value < 60_000) {
-    return `${Math.max(1, Math.round(value / 1000))}s`;
-  }
-  if (value < 60 * 60_000) {
-    return `${Math.round(value / 60_000)}m`;
-  }
-  return `${Math.round(value / (60 * 60_000))}h`;
-}
 
-export function normalizeInputTelemetry(input = {}, { nowMs = Date.now(), thresholdMs = EXTENDED_IDLE_MS } = {}) {
-  const available = input?.available !== false && (
-    Number.isFinite(Number(input?.idleMs)) ||
-    Number.isFinite(Number(input?.idleSeconds)) ||
-    Number.isFinite(Number(input?.idleMinutes))
-  );
-  const threshold = Number.isFinite(Number(thresholdMs)) && Number(thresholdMs) > 0
-    ? Number(thresholdMs)
-    : EXTENDED_IDLE_MS;
-  if (!available) {
-    return {
-      available: false,
-      idleMs: null,
-      idleSeconds: null,
-      idleMinutes: null,
-      lastInputAt: null,
-      thresholdMs: threshold,
-      isExtendedIdle: false,
-      error: input?.error || "Input idle telemetry unavailable."
-    };
-  }
-  const idleMs = Number.isFinite(Number(input.idleMs))
-    ? Number(input.idleMs)
-    : Number.isFinite(Number(input.idleSeconds))
-      ? Number(input.idleSeconds) * 1000
-      : Number(input.idleMinutes) * 60 * 1000;
-  const safeIdleMs = Math.max(0, Math.round(idleMs));
-  const suppliedLastInput = input.lastInputAt ? Date.parse(input.lastInputAt) : NaN;
-  const lastInputAt = Number.isFinite(suppliedLastInput)
-    ? new Date(suppliedLastInput).toISOString()
-    : new Date(Math.max(0, Number(nowMs) - safeIdleMs)).toISOString();
-  return {
-    available: true,
-    idleMs: safeIdleMs,
-    idleSeconds: Math.round(safeIdleMs / 1000),
-    idleMinutes: Math.round((safeIdleMs / 60_000) * 10) / 10,
-    lastInputAt,
-    thresholdMs: threshold,
-    isExtendedIdle: safeIdleMs >= threshold,
-    error: null
-  };
-}
 
-export function buildInactivityStatus({ telemetry = {}, observer = {}, nowMs = Date.now(), thresholdMs = EXTENDED_IDLE_MS } = {}) {
-  const input = normalizeInputTelemetry(telemetry.input || {}, { nowMs, thresholdMs });
-  const returnMode = observer.idleReturnMode || null;
-  const active = Boolean(input.available && input.isExtendedIdle);
-  return {
-    ...input,
-    active,
-    returnMode,
-    returnModeLabel: returnMode ? getMode(returnMode).label : null,
-    storedAt: observer.idleReturnModeStoredAt || null,
-    overdriveRestoreBlocked: Boolean(observer.idleReturnOverdriveBlocked),
-    summary: input.available
-      ? active
-        ? `Idle for ${Math.round(input.idleMinutes)} min; normal power remains available`
-        : `Watching (${Math.round(input.idleMinutes)} min idle)`
-      : "Input idle telemetry unavailable",
-    detail: input.available
-      ? active
-        ? "Inactivity does not select Conservative or emergency power saving."
-        : `Extended inactivity starts after ${Math.round(input.thresholdMs / 60_000)} minutes without keyboard/mouse input.`
-      : input.error
-  };
-}
-
-export function summarizeFanTelemetry(fans = {}, host = {}) {
-  const rpmRows = Array.isArray(fans.rpm) ? fans.rpm : [];
-  const controlRows = Array.isArray(fans.controls) ? fans.controls : [];
-  const fanCount = Number.isFinite(Number(fans.count)) ? Number(fans.count) : rpmRows.length;
-  const controlCount = Number.isFinite(Number(fans.controlCount)) ? Number(fans.controlCount) : controlRows.length;
-  const maxRpmValue = Number(fans.maxRpm);
-  const averageRpmValue = Number(fans.averageRpm);
-  const maxRpm = Number.isFinite(maxRpmValue) ? maxRpmValue : null;
-  const averageRpm = Number.isFinite(averageRpmValue) ? averageRpmValue : null;
-  const source = fans.source || (
-    rpmRows[0]?.source ||
-    controlRows[0]?.source ||
-    null
-  );
-  if (fanCount > 0 || controlCount > 0) {
-    const summaryParts = [];
-    if (fanCount > 0) {
-      summaryParts.push(`${fanCount} fan${fanCount === 1 ? "" : "s"}`);
-    }
-    if (maxRpm) {
-      summaryParts.push(`max ${Math.round(maxRpm)} RPM`);
-    } else if (controlCount > 0) {
-      summaryParts.push(`${controlCount} PWM`);
-    }
-    const detailParts = ["Read-only fan telemetry is available."];
-    if (averageRpm) detailParts.push(`Average ${Math.round(averageRpm)} RPM.`);
-    if (source) detailParts.push(`Source: ${source}.`);
-    detailParts.push("The app observes fans but does not control fan curves or firmware.");
-    return {
-      state: "ok",
-      ok: true,
-      summary: summaryParts.join(" / ") || "Available",
-      detail: detailParts.join(" ")
-    };
-  }
-  const note = fans.note || (
-    host.elevated === false
-      ? "Fan RPM/PWM may require the elevated launcher or a sensor agent."
-      : "This board/controller did not expose fan RPM/PWM sensors."
-  );
-  return {
-    state: "info",
-    ok: true,
-    summary: "Not exposed",
-    detail: `${note} This is informational; the app still uses CPU/GPU/VRAM/storage temperatures for safety.`
-  };
-}
-
-export function buildReadinessSummary({ telemetry = {}, observer = {}, adapters = {}, drift = [], frameTooling = null } = {}) {
-  const temperatures = telemetry.temperatures || {};
-  const system = telemetry.system || {};
-  const host = telemetry.host || {};
-  const fans = telemetry.fans || {};
-  const gpu = telemetry.gpu || null;
-  const staleAge = formatDurationSummary(telemetry.seedAgeMs);
-  const powerPlans = telemetry.power?.plans || [];
-  const planNames = new Set(powerPlans.map((plan) => plan?.name).filter(Boolean));
-  const missingPlans = POWER_LADDER.filter((name) => !planNames.has(name));
-  const warningDrift = drift.filter((entry) => entry?.state !== "info");
-  const hasCpuTemp = finiteNumber(system.cpuTempC) || finiteNumber(system.systemTempC) ||
-    finiteNumber(temperatures.cpuC) || finiteNumber(temperatures.systemC);
-  const hasMemoryTemp = finiteNumber(system.memoryTempC) || finiteNumber(temperatures.memoryC);
-  const hasGpuTemp = finiteNumber(gpu?.temperatureC) || finiteNumber(temperatures.gpuC);
-  const hasStorageTemp = finiteNumber(system.storageTempC) || finiteNumber(temperatures.storageC);
-  const sensorsNeedElevation = host.elevated === false;
-  const cpuSensorKnownUnavailable = !hasCpuTemp && (
-    Boolean(temperatures.librarySource) ||
-    /not exposed|did not expose|invalid 0 C/i.test(String(temperatures.note || ""))
-  );
-  const thermalState = classifyThermalState(telemetry);
-  const inactivity = buildInactivityStatus({ telemetry, observer });
-  const fanTelemetry = summarizeFanTelemetry(fans, host);
-  const thermalStateLevel =
-    thermalState.severity === "critical" ? "fail" :
-      ["hot", "warm"].includes(thermalState.severity) ? "warn" :
-        thermalState.available ? "ok" : "info";
-  const items = [
-    {
-      key: "telemetryFreshness",
-      label: "Telemetry Freshness",
-      state: telemetry.stale ? "warn" : "ok",
-      ok: !telemetry.stale,
-      summary: telemetry.stale ? `Cached${staleAge ? ` ${staleAge}` : ""}` : "Live",
-      detail: telemetry.stale
-        ? "Read-only dashboard status is using the last persisted telemetry snapshot while a fresh capture finishes."
-        : `Captured ${telemetry.capturedAt || "pending"}${finiteNumber(telemetry.captureDurationMs) ? ` in ${(telemetry.captureDurationMs / 1000).toFixed(1)}s` : ""}.`
-    },
-    {
-      key: "observer",
-      label: "Observer",
-      state: observer.running ? "ok" : "fail",
-      ok: Boolean(observer.running),
-      summary: observer.running ? "Connected" : "Disconnected",
-      detail: observer.running ? `Last tick ${observer.lastTickAt || "pending"}` : observer.lastError || "Observer loop is not running."
-    },
-    {
-      key: "inactivity",
-      label: "Inactivity",
-      state: inactivity.available ? "ok" : "info",
-      ok: true,
-      summary: inactivity.available
-        ? inactivity.active
-          ? `Idle ${Math.round(inactivity.idleMinutes)}m`
-          : "Watching"
-        : "Unavailable",
-      detail: inactivity.detail
-    },
-    {
-      key: "powerPlans",
-      label: "Power Plans",
-      state: missingPlans.length ? "fail" : "ok",
-      ok: missingPlans.length === 0,
-      summary: missingPlans.length ? `${missingPlans.length} missing` : "All five available",
-      detail: missingPlans.length ? `Missing: ${missingPlans.join(", ")}` : POWER_LADDER.join(" -> ")
-    },
-    {
-      key: "thermalHierarchy",
-      label: "Thermal Hierarchy",
-      state: thermalStateLevel,
-      ok: !["fail", "warn"].includes(thermalStateLevel),
-      summary: thermalState.available ? thermalState.summary : "No sensors",
-      detail: thermalState.available
-        ? `${thermalState.reason} Fixed thresholds; learning cannot override hot or critical limits.`
-        : "No valid thermal readings are available; start through the elevated launcher for CPU/storage sensors."
-    },
-    {
-      key: "fanTelemetry",
-      label: "Fan Telemetry",
-      state: fanTelemetry.state,
-      ok: fanTelemetry.ok,
-      summary: fanTelemetry.summary,
-      detail: fanTelemetry.detail
-    },
-    {
-      key: "gpuTelemetry",
-      label: "GPU Telemetry",
-      state: hasGpuTemp ? "ok" : "fail",
-      ok: hasGpuTemp,
-      summary: hasGpuTemp ? `${Math.round(gpu?.temperatureC ?? temperatures.gpuC)} C` : "Unavailable",
-      detail: hasGpuTemp ? `Source: ${temperatures.gpuSource || "nvidia-smi"}` : "GPU telemetry is required for thermal and power-limit guards."
-    },
-    ...(frameTooling ? [{
-      key: "frameTooling",
-      label: "Frame Timing",
-      state: frameTooling.available ? "ok" : "info",
-      ok: true,
-      summary: frameTooling.available ? "PresentMon" : "Proxy only",
-      detail: frameTooling.available
-        ? `PresentMon frame capture available${frameTooling.path ? ` at ${frameTooling.path}` : ""}.`
-        : "PresentMon was not found; FPS/session smoothness learning falls back to telemetry proxies until PresentMon is installed or PC_CONTROL_PRESENTMON points to it."
-    }] : []),
-    {
-      key: "storageTelemetry",
-      label: "Storage SMART",
-      state: hasStorageTemp ? "ok" : "warn",
-      ok: hasStorageTemp,
-      summary: hasStorageTemp ? `${Math.round(system.storageTempC ?? temperatures.storageC)} C` : "Needs elevation",
-      detail: hasStorageTemp
-        ? `Source: ${temperatures.storageSource || "SMART"}${temperatures.storageName ? ` / ${temperatures.storageName}` : ""}`
-        : "Start PC Control Plane through the elevated launcher and approve UAC to read SMART drive temperatures."
-    },
-    {
-      key: "cpuTemperature",
-      label: "CPU Temperature",
-      state: hasCpuTemp ? "ok" : sensorsNeedElevation ? "warn" : cpuSensorKnownUnavailable ? "info" : "warn",
-      ok: hasCpuTemp || (!sensorsNeedElevation && cpuSensorKnownUnavailable),
-      summary: hasCpuTemp ? `${Math.round(system.cpuTempC ?? system.systemTempC ?? temperatures.cpuC ?? temperatures.systemC)} C` : sensorsNeedElevation ? "Needs elevation" : "n/a",
-      detail: hasCpuTemp
-        ? `Source: ${temperatures.cpuSource || temperatures.systemSource || "sensor"}`
-        : sensorsNeedElevation
-          ? "The service is not elevated; start with the elevated launcher to restore CPU sensor telemetry."
-          : temperatures.librarySource
-          ? "LibreHardwareMonitor is installed, but this hardware did not expose a valid CPU temperature reading."
-          : temperatures.note || "Install LibreHardwareMonitor/OpenHardwareMonitor if the firmware does not expose CPU temperature."
-    },
-    {
-      key: "memoryTemperature",
-      label: "RAM Temperature",
-      state: hasMemoryTemp ? "ok" : sensorsNeedElevation ? "warn" : "info",
-      ok: hasMemoryTemp || !sensorsNeedElevation,
-      summary: hasMemoryTemp ? `${Math.round(system.memoryTempC ?? temperatures.memoryC)} C` : sensorsNeedElevation ? "Needs elevation" : "n/a",
-      detail: hasMemoryTemp
-        ? `Source: ${temperatures.memorySource || "sensor"}${temperatures.memoryName ? ` / ${temperatures.memoryName}` : ""}`
-        : sensorsNeedElevation
-          ? "The service is not elevated; start with the elevated launcher to restore RAM sensor telemetry when the modules expose it."
-          : "RAM modules may not expose thermal sensors; this is informational when CPU/GPU/storage telemetry are available."
-    },
-    {
-      key: "adapterContracts",
-      label: "Adapter Contracts",
-      state: adapters.ok === false ? "fail" : "ok",
-      ok: adapters.ok !== false,
-      summary: adapters.ok === false ? `${adapters.errors?.length || 0} issue(s)` : "Valid",
-      detail: adapters.ok === false ? (adapters.errors || []).slice(0, 2).join(" | ") : "Rollback manifests and adapter contracts loaded."
-    },
-    {
-      key: "settingsDrift",
-      label: "Settings Drift",
-      state: warningDrift.length ? "warn" : drift.length ? "info" : "ok",
-      ok: warningDrift.length === 0,
-      summary: String(drift.length || 0),
-      detail: drift[0]?.label || "No outside changes detected."
-    }
-  ];
-  const failCount = items.filter((item) => item.state === "fail").length;
-  const warnCount = items.filter((item) => item.state === "warn").length;
-  const infoCount = items.filter((item) => item.state === "info").length;
-  return {
-    ok: failCount === 0,
-    state: failCount ? "blocked" : warnCount ? "degraded" : "ready",
-    summary: failCount
-      ? `${failCount} blocker(s), ${warnCount} warning(s)`
-      : warnCount
-        ? `${warnCount} warning(s)${infoCount ? `, ${infoCount} info` : ""}`
-        : infoCount
-          ? `Ready, ${infoCount} info`
-          : "Ready",
-    items
-  };
-}
-
-export async function ensureDataDir() {
-  await fs.mkdir(dataDir, { recursive: true });
-  await fs.mkdir(plansDir, { recursive: true });
-  await fs.mkdir(diagnosticTrapsDir, { recursive: true });
-}
-
-export async function readJson(filePath, fallback) {
-  try {
-    const raw = await fs.readFile(filePath, "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-
-export async function writeJson(filePath, value) {
-  await ensureDataDir();
-  await fs.writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-}
-
-// Automation is full-time. The old cockpit controls are no longer rendered, so
-// saved state is normalized to the always-on posture at every read/write.
-export const defaultAutomations = Object.freeze({
-  thermalProtection: true,
-  crashRecovery: true,
-  failureProactivePrevention: true,
-  failureRemediation: true,
-  failurePrevention: true,
-  selfHeal: true,
-  networkGuard: true,
-  networkDiagnosis: true,
-  powerGuard: true,
-  memoryRelief: true,
-  cpuRelief: true,
-  gpuRelief: true,
-  // Level 5 autonomous executor: the governor actively owns and records its safe
-  mlExecution: true,
-  offenderHandling: "observe-only",
-  cooldownSeconds: 20,
-  profileOnLaunch: "competitive"
-});
-
-const fullTimeAutomationLocks = Object.freeze({
-  thermalProtection: true,
-  crashRecovery: true,
-  failureProactivePrevention: true,
-  failureRemediation: true,
-  failurePrevention: true,
-  selfHeal: true,
-  networkGuard: true,
-  networkDiagnosis: true,
-  memoryRelief: true,
-  cpuRelief: true,
-  gpuRelief: true,
-  powerGuard: true,
-  offenderHandling: "observe-only",
-  profileOnLaunch: "competitive"
-});
-
-const automationValidators = {
-  thermalProtection: (v) => typeof v === "boolean",
-  crashRecovery: (v) => typeof v === "boolean",
-  failureProactivePrevention: (v) => typeof v === "boolean",
-  failureRemediation: (v) => typeof v === "boolean",
-  failurePrevention: (v) => typeof v === "boolean",
-  selfHeal: (v) => typeof v === "boolean",
-  networkGuard: (v) => typeof v === "boolean",
-  networkDiagnosis: (v) => typeof v === "boolean",
-  powerGuard: (v) => typeof v === "boolean",
-  memoryRelief: (v) => typeof v === "boolean",
-  cpuRelief: (v) => typeof v === "boolean",
-  gpuRelief: (v) => typeof v === "boolean",
-  mlExecution: (v) => typeof v === "boolean",
-  offenderHandling: (v) => v === "observe-only",
-  cooldownSeconds: (v) => Number.isFinite(Number(v)) && Number(v) >= 10 && Number(v) <= 3600,
-  profileOnLaunch: (v) => v === "none" || modes.some((mode) => mode.id === v)
-};
-
-export function normalizeAutomations(saved = {}) {
-  const cooldown = Number(saved.cooldownSeconds);
-  return {
-    ...defaultAutomations,
-    ...(Number.isFinite(cooldown) && cooldown >= 10 && cooldown <= 3600 ? { cooldownSeconds: cooldown } : {}),
-    ...fullTimeAutomationLocks,
-    // mlExecution is the one operator-toggleable automation: the autonomous
-    // executor kill switch. A saved boolean overrides the default-on posture so
-    // the executor can be disabled without touching the always-on safety guards.
-    ...(typeof saved.mlExecution === "boolean" ? { mlExecution: saved.mlExecution } : {})
-  };
-}
-
-export function normalizeRuntimeState(saved = {}) {
-  return {
-    ...defaultState,
-    ...saved,
-    learningInfluence: saved.learningInfluence !== false,
-    powerControl: normalizePowerControl(saved.powerControl),
-    pinned: false,
-    autonomy: "auto-safe",
-    automations: normalizeAutomations(saved.automations || {})
-  };
-}
 
 export async function readState() {
   try {
@@ -1158,38 +792,6 @@ export async function readAudit(options = {}) {
   } catch {
     return [];
   }
-}
-
-// PERFORMANCE FIX (found by
-export const STATUS_AUDIT_LIMIT = Number(process.env.PC_CONTROL_STATUS_AUDIT_LIMIT || 400);
-const STATUS_AUDIT_DETAIL_CHARS = Number(process.env.PC_CONTROL_STATUS_AUDIT_DETAIL_CHARS || 600);
-
-export function compactAuditForStatus(entries = [], {
-  limit = STATUS_AUDIT_LIMIT,
-  detailChars = STATUS_AUDIT_DETAIL_CHARS
-} = {}) {
-  const list = Array.isArray(entries) ? entries : [];
-  const capped = list.slice(0, Math.max(1, limit));
-  return capped.map((entry) => {
-    if (!entry || typeof entry !== "object" || entry.details == null) {
-      return entry;
-    }
-    let serialized;
-    try {
-      serialized = JSON.stringify(entry.details);
-    } catch {
-      // Unserializable details (cycles) must never break the status payload.
-      return { ...entry, details: null, detailsTruncated: true };
-    }
-    if (!serialized || serialized.length <= detailChars) {
-      return entry;
-    }
-    return {
-      ...entry,
-      details: { summary: `${serialized.slice(0, detailChars)}…`, bytes: serialized.length },
-      detailsTruncated: true
-    };
-  });
 }
 
 function rememberContextAuditKey(key) {
@@ -1756,7 +1358,7 @@ async function advanceMlGovernorDecisionLoop({ governor, state, telemetry, polic
 }
 
 async function maybeExecuteMlGovernorSafeHandler({ gate, state, telemetry, policy, learning, handler }) {
-  // Executor kill switch: when the autonomous executor is disabled (the
+  // Executor kill switch: skip when mlExecution automation is disabled.
   if (state?.automations?.mlExecution === false) {
     return false;
   }
@@ -2371,57 +1973,6 @@ function detectDrift({ state, telemetry, plan = null, desiredPowerPlan = null })
   return drift;
 }
 
-function runFile(file, args, options = {}) {
-  return new Promise((resolve) => {
-    execFile(
-      file,
-      args,
-      {
-        cwd: options.cwd || workspaceRoot,
-        timeout: options.timeoutMs || 20000,
-        maxBuffer: options.maxBuffer || MAX_BUFFER,
-        windowsHide: true,
-        env: options.env ? { ...process.env, ...options.env } : process.env
-      },
-      (error, stdout, stderr) => {
-        resolve({
-          ok: !error,
-          code: error?.code ?? 0,
-          signal: error?.signal ?? null,
-          stdout: String(stdout || "").trim(),
-          stderr: String(stderr || "").trim(),
-          error: error ? String(error.message || error) : null
-        });
-      }
-    );
-  });
-}
-
-export async function runPowerShell(command, options = {}) {
-  const script = String(command || "");
-  if (script.length < 6000) {
-    return runFile(
-      "powershell.exe",
-      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-      options
-    );
-  }
-  const scriptPath = path.join(os.tmpdir(), `pc-control-plane-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.ps1`);
-  await fs.writeFile(scriptPath, script, "utf8");
-  try {
-    return await runPowerShellScript(scriptPath, [], options);
-  } finally {
-    await fs.unlink(scriptPath).catch(() => {});
-  }
-}
-
-export function runPowerShellScript(scriptPath, args = [], options = {}) {
-  return runFile(
-    "powershell.exe",
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, ...args],
-    options
-  );
-}
 
 export async function captureLiveSensorTelemetry(options = {}) {
   const libreHardwareMonitorLibPath = await findLibreHardwareMonitorLibPath();
@@ -2561,20 +2112,6 @@ $avgFanRpm = if ($fanSensorRows.Count -gt 0) { [math]::Round((($fanSensorRows | 
   }
 }
 
-export function spawnPowerShellScript(scriptPath, args = []) {
-  const child = spawn(
-    "powershell.exe",
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, ...args],
-    {
-      cwd: workspaceRoot,
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true
-    }
-  );
-  child.unref();
-  return child.pid;
-}
 
 async function pathExists(candidatePath) {
   if (!candidatePath) {
@@ -4689,9 +4226,7 @@ export async function getStatus(options = {}) {
     policy,
     protectedApps: protectedAppRules,
     learning,
-    // The "Why" engine: a
-    // plain-English account of why this mode and this band are active, what is holding
-    // them, and what would change them. Read-only presenter over decisions already made.
+    // Read-only Why presenter over decisions already made.
     explain: explainDecision({
       policy,
       adaptivePower,
@@ -4814,38 +4349,6 @@ export async function setLearnedAppDecision(options = {}) {
 
 // Overdrive hold: block autonomous sources from leaving user-selected Overdrive for a
 // bounded window. User-initiated changes and safety downshifts always pass through.
-export function overdriveLockDecision({
-  currentModeId = null,
-  armedAtIso = null,
-  targetModeId = null,
-  source = "user",
-  nowMs = Date.now()
-} = {}) {
-  if (currentModeId !== "overdrive" || targetModeId === "overdrive") {
-    return { blocked: false, remainingSeconds: 0, reason: "not leaving Overdrive" };
-  }
-  if (OVERDRIVE_LOCK_SAFETY_SOURCES.has(String(source))) {
-    return { blocked: false, remainingSeconds: 0, safetyBypass: true, reason: "safety source bypasses the Overdrive hold" };
-  }
-  // The user is never blocked. Only autonomous actors are held.
-  if (!OVERDRIVE_AGENT_SOURCES.has(String(source))) {
-    return { blocked: false, remainingSeconds: 0, userChoice: true, reason: "user-initiated change is always allowed" };
-  }
-  const armedMs = Date.parse(armedAtIso || "");
-  if (!Number.isFinite(armedMs)) {
-    return { blocked: false, remainingSeconds: 0, reason: "no Overdrive arm timestamp" };
-  }
-  const elapsedMs = nowMs - armedMs;
-  if (elapsedMs >= OVERDRIVE_LOCK_MS) {
-    return { blocked: false, remainingSeconds: 0, reason: "Overdrive hold has expired" };
-  }
-  const remainingSeconds = Math.max(1, Math.ceil((OVERDRIVE_LOCK_MS - elapsedMs) / 1000));
-  return {
-    blocked: true,
-    remainingSeconds,
-    reason: `the autonomous system leaves user-selected Overdrive alone for ${Math.ceil(OVERDRIVE_LOCK_MS / 60000)} minutes`
-  };
-}
 
 // Why/simulate entry points.
 // getWhy answers "why is the machine doing this right now"; runSimulation answers
@@ -4925,1151 +4428,10 @@ export async function setGameVerdict(body = {}) {
   return { ok: true, ...result, ...(await gameLibrarySnapshot()) };
 }
 
-// ---------------------------------------------------------------------------
-// PERFORMANCE LAB — the
-// owner's chosen subpage surface. On-demand measurements only; the buttons run when
-// clicked and change nothing except eco-cage (owner-click, protected-app-guarded).
-// ---------------------------------------------------------------------------
-// Interrupt shepherding
-// wrappers. Owner-invoked only. Apply refuses while a game is live: it restarts the
-// NIC (~1-2s blip), which must never land mid-match.
-export async function labIrqAudit() {
-  return auditIrqShepherd();
-}
-
-const labConsoleGuard = `
-$ErrorActionPreference = 'Stop'
-Add-Type 'using System.Runtime.InteropServices; public static class LabConsole { [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId(); }'
-$session = (Get-Process -Id $PID).SessionId
-if ($session -eq 0 -or $session -ne [LabConsole]::WTSGetActiveConsoleSessionId()) {
-  throw 'Use Performance Lab from the local Windows desktop.'
-}
-`;
-const labAdapters = `
-function Get-LabAdapter {
-  Get-NetAdapter -Physical | Where-Object {
-    $_.HardwareInterface -and ($_.MediaType -in @('802.3', 'Native 802.11') -or $_.NdisPhysicalMedium -in @(9, 14))
-  }
-}
-`;
-let adapterRestartPending = false;
-let adapterReadbackRequired = null;
-
-export async function labNetworkAdapters() {
-  if (adapterRestartPending) return { ok: false, message: "An adapter restart is in progress." };
-  const result = await runPowerShell(labConsoleGuard + labAdapters + `
-ConvertTo-Json -Compress -InputObject @(Get-LabAdapter | ForEach-Object {
-  @{ id = [string]$_.InterfaceGuid; name = $_.Name; status = [string]$_.Status }
-})
-`);
-  if (!result.ok) return { ok: false, message: "Adapter list unavailable. Use the local Windows desktop." };
-  const adapters = JSON.parse(result.stdout);
-  if (adapters.some((adapter) => adapter.id.replace(/[{}]/g, "").toLowerCase() === adapterReadbackRequired
-      && ["Up", "Disconnected"].includes(adapter.status))) adapterReadbackRequired = null;
-  return { ok: true, adapters };
-}
-
-export async function labRestartAdapter(body, deps = {
-  run: runPowerShell, capture: captureTelemetry, audit: appendAudit, diagnose: runNetworkDiagnosis
-}) {
-  const id = typeof body?.id === "string" ? body.id.replace(/^\{|\}$/g, "") : "";
-  if (body?.confirmed !== true || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) {
-    return { ok: false, message: "Select an adapter and confirm the disconnect." };
-  }
-  if (adapterRestartPending || adapterReadbackRequired) {
-    return { ok: false, message: "Wait for the current action or refresh adapter status before retrying." };
-  }
-  adapterRestartPending = true;
-  try {
-    const telemetry = await deps.capture({ force: true, skipNetwork: true });
-    if (!telemetry?.foreground?.pid || telemetry?.game?.detected) {
-      return { ok: false, message: "End gameplay and verify the foreground session before restarting an adapter." };
-    }
-    await deps.audit({ level: "info", action: "lab.adapter-restart", message: "Local adapter restart requested.", details: { id } });
-    adapterReadbackRequired = id.toLowerCase();
-    const result = await deps.run(labConsoleGuard + labAdapters + `
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  Write-Output 'ADMIN_REQUIRED'; exit 1
-}
-$adapter = @(Get-LabAdapter | Where-Object { [guid]$_.InterfaceGuid -eq [guid]'${id}' })
-if ($adapter.Count -ne 1 -or $adapter[0].Status -eq 'Disabled') {
-  Write-Output 'ADAPTER_UNAVAILABLE'; exit 1
-}
-Restart-NetAdapter -InputObject $adapter[0] -Confirm:$false
-Write-Output 'RESTARTED'
-for ($i = 0; $i -lt 10; $i++) {
-  $current = Get-LabAdapter | Where-Object { [guid]$_.InterfaceGuid -eq [guid]'${id}' }
-  if ($current.Status -eq 'Up') { Write-Output 'LINK_UP'; break }
-  Start-Sleep -Seconds 1
-}
-`, { timeoutMs: 30000 });
-    const lines = result.stdout.split(/\r?\n/);
-    const restarted = lines.includes("RESTARTED");
-    const linkUp = lines.includes("LINK_UP");
-    const refused = lines.includes("ADMIN_REQUIRED") || lines.includes("ADAPTER_UNAVAILABLE");
-    if (result.ok || refused) adapterReadbackRequired = null;
-    const diagnosis = restarted ? await deps.diagnose({ dryRun: true }).catch(() => null) : null;
-    const message = lines.includes("ADMIN_REQUIRED") ? "Start PC Control Plane as administrator to restart an adapter."
-      : lines.includes("ADAPTER_UNAVAILABLE") ? "The selected adapter is no longer available for restart."
-      : !restarted ? "Restart not verified. Refresh adapter status before trying again."
-      : linkUp ? "Adapter restarted and link restored. " + (diagnosis?.message || "Internet recovery unverified.")
-      : "Adapter restarted; connection recovery unverified. " + (diagnosis?.message || "");
-    await deps.audit({ level: restarted && linkUp ? "action" : "warn", action: "lab.adapter-restart", message, details: { id, restarted, linkUp } });
-    return { ok: restarted, restarted, linkUp, message };
-  } finally {
-    adapterRestartPending = false;
-  }
-}
-
-const comfortScript = path.join(appRoot, "scripts", "desktop-comfort.ps1");
-const comfortPath = path.join(dataDir, "desktop-comfort.json");
-let comfortWarm = null;
-
-async function stopComfortWarmth() {
-  const state = comfortWarm;
-  if (!state) return;
-  if (!state.child.stdin.writableEnded) state.child.stdin.end("stop\n");
-  let timer;
-  try {
-    await Promise.race([state.closed, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Warmth is still releasing. Wait before trying again.")), 6000);
-    })]);
-    if (!state.released) throw new Error("Windows could not confirm warmth restoration. Check other screen filters.");
-  } finally { clearTimeout(timer); }
-}
-
-function requestComfortWarmth(state, strength, initial = false) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      state.child.stdin.end("stop\n");
-      state.finish("Warmth timed out. Waiting for the previous colors to be restored.");
-    }, 15000);
-    state.requested = strength;
-    state.finish = (warning) => {
-      clearTimeout(timer);
-      state.finish = () => {};
-      resolve(warning);
-    };
-    if (!initial) state.child.stdin.write("strength:" + strength + "\n");
-  });
-}
-
-async function setComfortWarmth(strength) {
-  if (!strength) return stopComfortWarmth();
-  if (comfortWarm) {
-    if (!comfortWarm.active || comfortWarm.child.stdin.writableEnded) {
-      throw new Error("The warmth helper is recovering. Wait before trying again.");
-    }
-    if (comfortWarm.strength === strength) return;
-    const warning = await requestComfortWarmth(comfortWarm, strength);
-    if (warning) throw new Error(warning);
-    return;
-  }
-  const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", comfortScript,
-    "-Action", "warm", "-Strength", String(strength), "-OwnerPid", String(process.pid)], { windowsHide: true });
-  const state = { child, active: false, strength: null, released: false, finish: () => {} };
-  comfortWarm = state;
-  child.stdin.on("error", () => state.finish("The warmth helper disconnected. Please try again."));
-  child.stderr.resume();
-  let output = "";
-  child.stdout.on("data", (chunk) => {
-    output += chunk;
-    const lines = output.split(/\r?\n/);
-    output = lines.pop();
-    for (const line of lines) {
-      const match = /^WARM_ACTIVE:(\d+)$/.exec(line);
-      if (match) {
-        state.active = true;
-        state.strength = Number(match[1]);
-        if (state.strength === state.requested) state.finish(null);
-      } else if (["WARM_RESTORED", "WARM_RELEASED"].includes(line)) {
-        state.released = true;
-        state.active = false;
-      } else if (line === "COLOR_CONFLICT") {
-        state.active = false;
-        state.finish("Another screen filter is active. Pause it before using warmth.");
-      }
-    }
-  });
-  state.closed = new Promise((resolve) => {
-    child.once("error", () => state.finish("The Windows warmth helper could not start."));
-    child.once("close", (code) => {
-      state.active = false;
-      state.finish("Windows did not confirm warmth. Check the desktop session and other screen filters.");
-      if (comfortWarm === state) comfortWarm = null;
-      resolve(code);
-    });
-  });
-  const warning = await requestComfortWarmth(state, strength, true);
-  if (warning) throw new Error(warning);
-}
-
-const comfortController = createComfortController({
-  read: () => readJson(comfortPath, null),
-  write: async (settings) => {
-    await writeJson(comfortPath + ".tmp", settings);
-    await fs.rename(comfortPath + ".tmp", comfortPath);
-  },
-  capture: () => captureTelemetry({ maxAgeMs: 3000, skipNetwork: true }),
-  warmth: () => ({ active: Boolean(comfortWarm?.active), strength: comfortWarm?.strength ?? null }),
-  setWarmth: setComfortWarmth,
-  setTheme: async (theme) => {
-    const result = await runPowerShellScript(comfortScript, ["-Action", theme || "restore"], { timeoutMs: 12000 });
-    if (!result.ok || !["THEME_APPLIED", "THEME_RESTORED"].includes(result.stdout?.trim())) {
-      throw new Error(result.stdout?.trim() === "THEME_CONFLICT"
-        ? "Exit Auto Dark Mode before changing the theme. Only one app should manage appearance."
-        : "Windows did not confirm the theme change. Open PC Control Plane as the signed-in desktop user.");
-    }
-  },
-  audit: appendAudit
-});
-export const getDesktopComfort = () => comfortController.get();
-export const setDesktopComfort = (body) => comfortController.set(body);
-const tickDesktopComfort = (telemetry) => comfortController.tick(telemetry);
-
-export async function labIrqApply() {
-  const telemetry = await captureTelemetry({ maxAgeMs: 15000 });
-  if (telemetry?.game?.detected) {
-    return { ok: false, error: `${telemetry.game.confirmed?.title || "A game"} is running — applying restarts the NIC and would drop you mid-session. Try again after the session.` };
-  }
-  const result = await applyIrqShepherd();
-  await appendAudit({
-    level: result.ok ? "action" : "warn",
-    action: "lab.irq-shepherd",
-    message: result.ok
-      ? `Interrupt shepherding applied: ${result.adapterName} interrupts steered to cores ${result.steeredToCores.join("+")} (${result.maskHex}); adapter ${result.adapterStatus}, internet ${result.internetOk ? "verified" : "NOT verified"}. Owner-authorized 2026-08-13.`
-      : `Interrupt shepherding apply refused/failed: ${result.error}`,
-    details: result
-  });
-  return result;
-}
-
-export async function labIrqRevert() {
-  const telemetry = await captureTelemetry({ maxAgeMs: 15000 });
-  if (telemetry?.game?.detected) {
-    return { ok: false, error: "A game is running — reverting restarts the NIC. Try again after the session." };
-  }
-  const result = await revertIrqShepherd();
-  await appendAudit({
-    level: result.ok ? "action" : "warn",
-    action: "lab.irq-shepherd",
-    message: result.ok ? `Interrupt shepherding reverted on ${result.adapterName}; prior affinity restored.` : `Revert failed: ${result.error}`,
-    details: result
-  });
-  return result;
-}
-
-export async function labFrameCheck({ seconds = 6 } = {}) {
-  const telemetry = await captureTelemetry({ maxAgeMs: 15000 });
-  const target = telemetry?.game?.confirmed?.name
-    || telemetry?.foreground?.name
-    || telemetry?.priorityApp?.process?.name
-    || null;
-  if (!target) return { ok: false, error: "No foreground workload to measure." };
-  // `target` above is the
-  // DISPLAY name (sanitized for shipping-build titles) and is what the response
-  // returns/shows. PresentMon needs the actual executable name to find the process —
-  // passing it the sanitized "Foreground workload" placeholder guaranteed capture
-  // failure for every Unreal Engine title. Use the real name from the raw-identity
-  // side channel for the capture call only; falls back to `target` if unavailable
-  // (e.g. a library-matched game.confirmed.name, which is already real).
-  const captureTarget = telemetry?.game?.confirmed?.name || rawForegroundIdentity()?.name || target;
-  const stats = await captureFrameStats({ processName: captureTarget, seconds: Math.max(3, Math.min(15, Number(seconds) || 6)) });
-  return {
-    ok: stats.available !== false,
-    target,
-    stats,
-    delivery: stats.delivery || null,
-    note: stats.available === false
-      ? (stats.reason || "capture unavailable")
-      : (stats.delivery?.flipAdvice || "No delivery details in this capture (older PresentMon builds omit PresentMode).")
-  };
-}
-
-export async function labGpuThieves() {
-  const byPid = await captureGpu3dByPid({ timeoutMs: 12000 });
-  if (!byPid) return { ok: false, error: "Per-process GPU counters unavailable." };
-  const telemetry = await captureTelemetry({ maxAgeMs: 30000 });
-  const processes = Array.isArray(telemetry?.processes) ? telemetry.processes : [];
-  const gameName = telemetry?.game?.confirmed?.name || null;
-  // A shipping-build game
-  // with no library match has its process-list name sanitized to the generic display
-  // label, so name-matching alone silently failed to recognize it as "the game" and it
-  // fell into the thieves list instead. pid is untouched by sanitization, so match on
-  // pid too (still shown with the sanitized name — this only fixes classification, not
-  // display).
-  const gamePid = rawForegroundIdentity()?.pid ?? null;
-  const rows = Object.entries(byPid)
-    .map(([pid, pct]) => {
-      const proc = processes.find((p) => Number(p.pid) === Number(pid));
-      return { pid: Number(pid), name: proc?.name || null, path: proc?.path || null, gpu3dPct: pct };
-    })
-    .filter((row) => row.gpu3dPct >= 1)
-    .sort((a, b) => b.gpu3dPct - a.gpu3dPct);
-  const game = rows.find((row) =>
-    (gameName && row.name && row.name.toLowerCase() === gameName.toLowerCase())
-    || (gamePid !== null && row.pid === Number(gamePid))
-  ) || null;
-  const thieves = rows.filter((row) => row !== game);
-  return { ok: true, game, thieves, sampledAt: new Date().toISOString() };
-}
-
-export async function labInterruptions({ limit = 50 } = {}) {
-  const steals = await readFocusSteals(limit);
-  const telemetry = await captureTelemetry({ maxAgeMs: 30000 });
-  const gameName = telemetry?.game?.confirmed?.name || getLastConfirmedGame()?.name || null;
-  return {
-    ok: true,
-    gameName,
-    steals: steals.map((entry) => ({
-      ...entry,
-      isGame: Boolean(gameName && entry.name && entry.name.toLowerCase() === String(gameName).toLowerCase())
-    })),
-    note: steals.length
-      ? "Every foreground change logged during competitive sessions. Anything that isn't the game stole your focus."
-      : "No focus changes logged yet — the watcher runs during competitive sessions."
-  };
-}
-
-export async function labEcoCageAction(body = {}) {
-  const result = await applyEcoCage({
-    pid: body.pid,
-    name: body.name,
-    enable: body.enable !== false,
-    gameName: getLastConfirmedGame()?.name || null
-  });
-  await appendAudit({
-    level: result.ok ? "action" : "warn",
-    action: "lab.eco-cage",
-    message: result.ok
-      ? `Eco-cage ${result.enabled ? "applied to" : "removed from"} ${result.name || result.pid} — throttled via EcoQoS, not killed.`
-      : `Eco-cage refused for ${body.name || body.pid}: ${result.error}`,
-    details: result
-  });
-  return result;
-}
-
-const HZ_CHECK_SCRIPT = `
-$ErrorActionPreference = 'SilentlyContinue'
-$sig = @'
-using System; using System.Runtime.InteropServices;
-public class Disp {
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]
-  public struct DEVMODE { public string dmDeviceName_pad; }
-}
-'@
-Add-Type -AssemblyName System.Windows.Forms
-$out = @()
-foreach ($screen in [System.Windows.Forms.Screen]::AllScreens) {
-  $name = $screen.DeviceName
-  $dm = New-Object -TypeName PSObject
-  $current = $null; $best = 0
-  $code = @'
-using System; using System.Runtime.InteropServices;
-public class DM {
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]
-  public struct DEVMODE { [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmDeviceName; public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra; public int dmFields; public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput; public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate; [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmFormName; public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight; public int dmDisplayFlags; public int dmDisplayFrequency; public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight; }
-  [DllImport("user32.dll", CharSet=CharSet.Ansi)] public static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
-}
-'@
-  if (-not ([System.Management.Automation.PSTypeName]'DM').Type) { Add-Type -TypeDefinition $code }
-  $d = New-Object DM+DEVMODE
-  $d.dmSize = [short][System.Runtime.InteropServices.Marshal]::SizeOf($d)
-  if ([DM]::EnumDisplaySettings($name, -1, [ref]$d)) {
-    $curHz = $d.dmDisplayFrequency; $w = $d.dmPelsWidth; $h = $d.dmPelsHeight
-    $i = 0
-    $m = New-Object DM+DEVMODE
-    $m.dmSize = $d.dmSize
-    while ([DM]::EnumDisplaySettings($name, $i, [ref]$m)) {
-      if ($m.dmPelsWidth -eq $w -and $m.dmPelsHeight -eq $h -and $m.dmDisplayFrequency -gt $best) { $best = $m.dmDisplayFrequency }
-      $i++
-    }
-    $out += @{ device = $name; primary = $screen.Primary; width = $w; height = $h; currentHz = $curHz; maxHz = $best; mismatch = ($best -gt $curHz) }
-  }
-}
-$out | ConvertTo-Json -Depth 3 -Compress
-`;
-
-export async function labHzCheck() {
-  const result = await runPowerShell(HZ_CHECK_SCRIPT, { timeoutMs: 25000 });
-  const parsed = parseJsonOutput(result.stdout, null);
-  const displays = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
-  const gamingMaxHz = displays.reduce((best, d) => Math.max(best, Number(d.maxHz) || 0), 0);
-  const annotated = displays.map((d) => ({
-    ...d,
-    gamingDisplay: Number(d.maxHz) === gamingMaxHz && gamingMaxHz > 0,
-    concern: Boolean(d.mismatch) && Number(d.maxHz) === gamingMaxHz
-  }));
-  const gamingMismatch = annotated.filter((d) => d.concern);
-  const secondaryBelowMax = annotated.filter((d) => d.mismatch && !d.concern);
-  if (gamingMismatch.length) {
-    await appendAudit({
-      level: "warn",
-      action: "lab.hz-mismatch",
-      message: `GAMING display below panel maximum: ${gamingMismatch.map((d) => `${d.device} at ${d.currentHz}Hz (panel supports ${d.maxHz}Hz)`).join("; ")}.`,
-      details: { displays: annotated }
-    });
-  }
-  return {
-    ok: displays.length > 0,
-    displays: annotated,
-    summary: displays.length === 0
-      ? "Could not read display modes."
-      : gamingMismatch.length
-        ? `Your GAMING display is below its panel maximum — fix in Settings > Display > Advanced.`
-        : secondaryBelowMax.length
-          ? `Gaming display at panel maximum. ${secondaryBelowMax.length} secondary display(s) below max — fine if deliberate (saves idle GPU power).`
-          : "Every display is at its panel maximum refresh rate."
-  };
-}
-
-const VRAM_SCRIPT = `
-$ErrorActionPreference = 'SilentlyContinue'
-$rows = @{}
-foreach ($s in (Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage').CounterSamples) {
-  if ($s.InstanceName -match 'pid_(\\d+)' -and $s.CookedValue -gt 0) {
-    $p = $matches[1]
-    $rows[$p] = [double]$rows[$p] + $s.CookedValue
-  }
-}
-$out = @()
-foreach ($k in $rows.Keys) {
-  $proc = Get-Process -Id ([int]$k) -ErrorAction SilentlyContinue
-  $out += @{ pid = [int]$k; name = $proc.ProcessName; vramMB = [math]::Round($rows[$k] / 1MB, 0) }
-}
-$out | Sort-Object { -$_.vramMB } | Select-Object -First 15 | ConvertTo-Json -Depth 3 -Compress
-`;
-
-export async function labVramGuard() {
-  const result = await runPowerShell(VRAM_SCRIPT, { timeoutMs: 25000 });
-  const parsed = parseJsonOutput(result.stdout, null);
-  const rows = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
-  const telemetry = await captureTelemetry({ maxAgeMs: 30000 });
-  const totalMB = Number(telemetry?.gpu?.memoryTotalMB) || null;
-  const usedMB = Number(telemetry?.gpu?.memoryUsedMB) || null;
-  const gameName = telemetry?.game?.confirmed?.name || null;
-  return {
-    ok: rows.length > 0,
-    totalMB,
-    usedMB,
-    headroomMB: totalMB && usedMB ? totalMB - usedMB : null,
-    consumers: rows.map((row) => ({ ...row, isGame: Boolean(gameName && row.name && row.name.toLowerCase() === gameName.toLowerCase()) })),
-    warning: totalMB && usedMB && usedMB / totalMB > 0.9
-      ? "VRAM over 90% — eviction stutter territory. Closing the biggest non-game consumer buys back headroom."
-      : null
-  };
-}
-
-const DRIVE_BENCH_SCRIPT = `
-$ErrorActionPreference = 'SilentlyContinue'
-$out = @()
-foreach ($d in (Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Free -ne $null -and $_.Name.Length -eq 1 })) {
-  $root = $d.Root
-  $target = Get-ChildItem $root -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 64MB } | Select-Object -First 1
-  if (-not $target) {
-    $target = Get-ChildItem (Join-Path $root 'SteamLibrary\\steamapps\\common'),(Join-Path $root 'Program Files (x86)\\Steam\\steamapps\\common') -Recurse -File -Depth 3 -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 64MB } | Select-Object -First 1
-  }
-  if (-not $target) { $out += @{ drive = $d.Name; ok = $false; note = 'no large file to read' }; continue }
-  try {
-    $fs = [System.IO.File]::Open($target.FullName, 'Open', 'Read', 'ReadWrite')
-    $buf = New-Object byte[] (1MB)
-    $bytes = 0
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    while ($bytes -lt 128MB) {
-      $r = $fs.Read($buf, 0, $buf.Length)
-      if ($r -le 0) { break }
-      $bytes += $r
-    }
-    $sw.Stop()
-    $seqMBps = if ($sw.Elapsed.TotalSeconds -gt 0) { [math]::Round(($bytes / 1MB) / $sw.Elapsed.TotalSeconds, 0) } else { 0 }
-    $rand = 0
-    $len = $fs.Length
-    $sw.Restart()
-    for ($i = 0; $i -lt 120; $i++) {
-      $pos = Get-Random -Maximum ([math]::Max(1, $len - 4096))
-      [void]$fs.Seek($pos, 'Begin')
-      [void]$fs.Read($buf, 0, 4096)
-      $rand++
-    }
-    $sw.Stop()
-    $iops = if ($sw.Elapsed.TotalSeconds -gt 0) { [math]::Round($rand / $sw.Elapsed.TotalSeconds, 0) } else { 0 }
-    $fs.Close()
-    $out += @{ drive = $d.Name; ok = $true; seqReadMBps = $seqMBps; randReadIOPS = $iops; testedFile = $target.FullName }
-  } catch { $out += @{ drive = $d.Name; ok = $false; note = $_.Exception.Message } }
-}
-$out | ConvertTo-Json -Depth 3 -Compress
-`;
-
-export async function labDriveBench() {
-  const result = await runPowerShell(DRIVE_BENCH_SCRIPT, { timeoutMs: 120000 });
-  const parsed = parseJsonOutput(result.stdout, null);
-  const drives = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
-  const snapshot = await gameLibrarySnapshot();
-  const titlesByDrive = {};
-  for (const title of snapshot.titles || []) {
-    const drive = String(title.path || "").charAt(0).toUpperCase();
-    if (drive) {
-      titlesByDrive[drive] = titlesByDrive[drive] || [];
-      titlesByDrive[drive].push(title.title || title.key);
-    }
-  }
-  const ranked = drives.filter((d) => d.ok).sort((a, b) => b.seqReadMBps - a.seqReadMBps);
-  const fastest = ranked[0] || null;
-  const advice = [];
-  if (fastest) {
-    for (const drive of ranked.slice(1)) {
-      const titles = titlesByDrive[String(drive.drive).toUpperCase()] || [];
-      if (titles.length && fastest.seqReadMBps > drive.seqReadMBps * 2) {
-        // Was a literal
-        // "sit(s)" placeholder instead of real subject-verb agreement.
-        const verb = titles.length > 1 ? "sit" : "sits";
-        advice.push(`${titles.slice(0, 4).join(", ")} ${verb} on ${drive.drive}: (${drive.seqReadMBps} MB/s) — ${fastest.drive}: is ${Math.round(fastest.seqReadMBps / Math.max(1, drive.seqReadMBps))}x faster for load times.`);
-      }
-    }
-  }
-  return { ok: drives.length > 0, drives, titlesByDrive, advice, benchedAt: new Date().toISOString() };
-}
-
-// Performance Lab mouse
-// tuning is owner-click-only and one-shot. It never runs from the observer or ML
-// loop, and the helper process exits after every status/apply request.
-const MOUSE_CONTROL_BACKUP_PATH = path.join(dataDir, "mouse-control-backup.json");
-const MOUSE_POLLING_RATES = Object.freeze([125, 250, 500, 1000]);
-
-export function normalizeMouseControlRequest(input = {}) {
-  const body = input && typeof input === "object" ? input : {};
-  const pointerSpeed = Number(body.pointerSpeed);
-  const pollingHz = Number(body.pollingHz);
-  const dpi = Number(body.dpi);
-  const acceleration = body.acceleration;
-  const normalized = {};
-
-  if (body.pointerSpeed !== undefined) {
-    if (!Number.isInteger(pointerSpeed) || pointerSpeed < 1 || pointerSpeed > 20) {
-      throw new Error("Pointer speed must be a whole number from 1 through 20.");
-    }
-    normalized.pointerSpeed = pointerSpeed;
-  }
-  if (body.pollingHz !== undefined) {
-    if (!MOUSE_POLLING_RATES.includes(pollingHz)) {
-      throw new Error("Polling rate must be 125, 250, 500, or 1000 Hz.");
-    }
-    normalized.pollingHz = pollingHz;
-  }
-  if (body.dpi !== undefined) {
-    if (!Number.isInteger(dpi) || dpi < 100 || dpi > 25600 || dpi % 50 !== 0) {
-      throw new Error("DPI must be from 100 through 25600 in steps of 50.");
-    }
-    normalized.dpi = dpi;
-  }
-  if (body.acceleration !== undefined) {
-    if (typeof acceleration !== "boolean") {
-      throw new Error("Pointer acceleration must be true or false.");
-    }
-    normalized.acceleration = acceleration;
-  }
-  if (body.liveControl !== undefined) {
-    if (typeof body.liveControl !== "boolean") {
-      throw new Error("Live hardware control must be true or false.");
-    }
-    normalized.liveControl = body.liveControl;
-  }
-  const settingKeys = ["pointerSpeed", "pollingHz", "dpi", "acceleration"];
-  if (!settingKeys.some((key) => Object.hasOwn(normalized, key))) {
-    throw new Error("Choose at least one mouse setting to apply.");
-  }
-  return normalized;
-}
-
-async function runMouseControl(action, settings = {}) {
-  const args = ["-Action", action];
-  if (settings.pointerSpeed !== undefined) args.push("-PointerSpeed", String(settings.pointerSpeed));
-  if (settings.acceleration !== undefined) args.push("-Acceleration", settings.acceleration ? "1" : "0");
-  if (settings.pollingHz !== undefined) args.push("-PollingHz", String(settings.pollingHz));
-  if (settings.dpi !== undefined) args.push("-Dpi", String(settings.dpi));
-  if (settings.liveControl !== undefined) args.push("-EnableLiveControl", settings.liveControl ? "1" : "0");
-  if (settings.profileMode !== undefined) args.push("-ProfileMode", String(settings.profileMode));
-  const result = await runPowerShellScript(scripts.mouseControl, args, { timeoutMs: 15000, cwd: path.dirname(scripts.mouseControl) });
-  const parsed = parseJsonOutput(result.stdout, null);
-  if (!result.ok || !parsed) {
-    return {
-      ok: false,
-      message: result.stderr || result.error || "Mouse control did not return a readable result."
-    };
-  }
-  return parsed;
-}
-
-async function mouseControlRestoreState() {
-  try {
-    const baseline = JSON.parse(await fs.readFile(MOUSE_CONTROL_BACKUP_PATH, "utf8"));
-    return { available: true, capturedAt: baseline.capturedAt || null };
-  } catch {
-    return { available: false, capturedAt: null };
-  }
-}
-
-async function withMouseRestoreState(result) {
-  return { ...result, restore: await mouseControlRestoreState() };
-}
-
-export async function labMouseStatus() {
-  return withMouseRestoreState(await runMouseControl("status"));
-}
-
-async function saveMouseControlBaseline(status) {
-  try {
-    await fs.access(MOUSE_CONTROL_BACKUP_PATH);
-    return;
-  } catch {
-    // First owner change captures the durable restore point.
-  }
-  const baseline = {
-    schema: "pc-control-plane-mouse-baseline/v1",
-    capturedAt: new Date().toISOString(),
-    device: status?.device || null,
-    settings: {
-      pointerSpeed: status?.movement?.pointerSpeed ?? 10,
-      acceleration: status?.movement?.acceleration === true,
-      pollingHz: status?.polling?.currentHz ?? null,
-      dpi: status?.dpi?.current ?? null,
-      profileMode: status?.polling?.profileMode ?? null
-    }
-  };
-  await fs.writeFile(MOUSE_CONTROL_BACKUP_PATH, `${JSON.stringify(baseline, null, 2)}\n`, "utf8");
-}
-
-export async function labMouseApply(input = {}) {
-  let settings;
-  try {
-    settings = normalizeMouseControlRequest(input);
-  } catch (error) {
-    return { ok: false, message: error.message };
-  }
-  const before = await labMouseStatus();
-  if (!before.ok) return before;
-  await saveMouseControlBaseline(before);
-  const result = await runMouseControl("apply", settings);
-  await appendAudit({
-    level: result.ok ? "action" : "warn",
-    action: "lab.mouse-control",
-    message: result.ok
-      ? `Mouse tuning applied: ${(result.changes || []).join(", ")}.`
-      : `Mouse tuning failed: ${result.message}`,
-    details: {
-      ownerInvoked: true,
-      residentHelper: false,
-      requested: settings,
-      before: {
-        pointerSpeed: before?.movement?.pointerSpeed ?? null,
-        acceleration: before?.movement?.acceleration ?? null,
-        pollingHz: before?.polling?.currentHz ?? null,
-        dpi: before?.dpi?.current ?? null
-      },
-      after: result.ok ? {
-        pointerSpeed: result?.movement?.pointerSpeed ?? null,
-        acceleration: result?.movement?.acceleration ?? null,
-        pollingHz: result?.polling?.currentHz ?? null,
-        dpi: result?.dpi?.current ?? null
-      } : null
-    }
-  });
-  return withMouseRestoreState(result);
-}
-
-export async function labMouseRestore() {
-  let baseline;
-  try {
-    baseline = JSON.parse(await fs.readFile(MOUSE_CONTROL_BACKUP_PATH, "utf8"));
-  } catch {
-    return { ok: false, message: "No saved mouse baseline exists yet." };
-  }
-  let settings;
-  try {
-    const saved = Object.fromEntries(
-      Object.entries(baseline.settings || {}).filter(([, value]) => value !== null && value !== undefined)
-    );
-    const profileMode = saved.profileMode;
-    delete saved.profileMode;
-    settings = normalizeMouseControlRequest({ ...saved, liveControl: true });
-    if (profileMode === "onboard" || profileMode === "host") settings.profileMode = profileMode;
-  } catch (error) {
-    return { ok: false, message: `Saved mouse baseline is invalid: ${error.message}` };
-  }
-  const result = await runMouseControl("apply", settings);
-  await appendAudit({
-    level: result.ok ? "action" : "warn",
-    action: "lab.mouse-control.restore",
-    message: result.ok ? "Mouse tuning restored to the saved baseline." : `Mouse baseline restore failed: ${result.message}`,
-    details: { ownerInvoked: true, residentHelper: false, baselineCapturedAt: baseline.capturedAt || null, restored: settings }
-  });
-  return withMouseRestoreState(result.ok ? { ...result, message: "Restored the saved mouse baseline." } : result);
-}
+// Performance Lab: on-demand measurements; eco-cage is owner-click and protected-app-guarded.
+// IRQ apply refuses while a game is live (NIC restart must never land mid-match).
 
 // Live view of the Overdrive hold for status/UI: how much of the 20 minutes is left.
-export function overdriveLockStatus(state = {}, nowMs = Date.now()) {
-  if (state.modeId !== "overdrive" || !state.overdriveArmedAt) {
-    return { active: false, remainingSeconds: 0 };
-  }
-  const armedMs = Date.parse(state.overdriveArmedAt);
-  if (!Number.isFinite(armedMs)) {
-    return { active: false, remainingSeconds: 0 };
-  }
-  const remainingMs = OVERDRIVE_LOCK_MS - (nowMs - armedMs);
-  if (remainingMs <= 0) {
-    return { active: false, remainingSeconds: 0, armedAt: state.overdriveArmedAt };
-  }
-  return {
-    active: true,
-    remainingSeconds: Math.ceil(remainingMs / 1000),
-    armedAt: state.overdriveArmedAt,
-    note: "Holds the autonomous system only — you can change mode at any time. Safety downshifts (crash, critical thermal, Strained) still override."
-  };
-}
-
-// Async wrapper used by applyMode: reads the persisted arm time.
-async function evaluateOverdriveLock(targetModeId, options = {}) {
-  const state = await readState();
-  const decision = overdriveLockDecision({
-    currentModeId: state.modeId,
-    armedAtIso: state.overdriveArmedAt || null,
-    targetModeId,
-    source: options.safety ? "safety" : (options.source || "user")
-  });
-  if (!decision.blocked) {
-    return { blocked: false };
-  }
-  const minutes = Math.floor(decision.remainingSeconds / 60);
-  const seconds = decision.remainingSeconds % 60;
-  return {
-    blocked: true,
-    remainingSeconds: decision.remainingSeconds,
-    // Addressed to the agent, not the user: the user can switch whenever they like.
-    message: `Autonomous switch away from user-selected Overdrive declined for another ${minutes}m ${seconds}s. You can change mode yourself at any time; safety downshifts still apply.`
-  };
-}
-
-export function safeAutoTarget(policy, currentModeId, automations = defaultAutomations) {
-  // Safety downshifts come first. These may pull the user out of ANY mode,
-  // including Overdrive, because crash/thermal pressure overrides user intent.
-  if (automations.crashRecovery !== false && policy.crashRecovery?.nextMode) {
-    return policy.crashRecovery.nextMode;
-  }
-
-  if (automations.thermalProtection !== false && policy.thermalState?.severity === "critical") {
-    return currentModeId === "conservative" ? null : "conservative";
-  }
-
-  if (
-    automations.failureRemediation !== false &&
-    policy.failureRemediation?.safetyTargetMode &&
-    policy.failureRemediation.safetyTargetMode !== currentModeId
-  ) {
-    return policy.failureRemediation.safetyTargetMode;
-  }
-
-  if (
-    automations.crashRecovery !== false &&
-    policy.failureWatchlist?.autoDownshift &&
-    ["overdrive", "performance", "competitive"].includes(currentModeId)
-  ) {
-    return "balanced";
-  }
-
-  if (automations.thermalProtection !== false && policy.thermalState?.recommendedAction === "conservative-cooldown") {
-    const foregroundPerformance = ["competitive", "performance"].includes(policy.priority?.modeHint);
-    if (foregroundPerformance && ["overdrive", "performance", "competitive"].includes(currentModeId)) {
-      return "balanced";
-    }
-    return "conservative";
-  }
-
-  if (policy.health.state === "Strained") {
-    if (!automations.thermalProtection) {
-      return null;
-    }
-    if (["overdrive", "performance", "competitive"].includes(currentModeId)) {
-      return "balanced";
-    }
-    return null;
-  }
-
-  const lockedMode = normalizePowerControl(policy.powerControl).lockedMode;
-  if (lockedMode) {
-    // Emergency exit never automatically re-enters user-only Overdrive.
-    return lockedMode === currentModeId ? null : lockedMode === "overdrive" ? "balanced" : lockedMode;
-  }
-
-  // Overdrive is user-only: once the user selects it, the autonomous system never
-  // switches AWAY from it for workload reasons (only the safety downshifts above).
-  if (currentModeId === "overdrive") {
-    return null;
-  }
-
-  // Ordinary workload selection never enters emergency-only Conservative.
-  // Overdrive is user-only; an explicitly locked Conservative mode was handled above.
-  const target = policy.suggestedMode === "conservative" ? "balanced" : policy.suggestedMode;
-  if (policy.suggestedMode === "conservative" && target === currentModeId) return null;
-  if (
-    target &&
-    target !== "overdrive" &&
-    ["conservative", "balanced", "performance", "competitive", "agentic"].includes(target)
-  ) {
-    // Mode stickiness (rule 7c):
-    // pick the best mode, then STAY in it and ride the in-mode bands. Every reason to LEAVE a
-    if (target !== currentModeId && modeStaySuppressesSwitch(target, currentModeId, policy.priority)) {
-      return null;
-    }
-    return target;
-  }
-  return null;
-}
-
-// Rest/homeostasis modes: their useful range is often inside every active workload
-// mode's band, so leaving an active mode for one of these should be deliberate.
-const REST_MODES = new Set(["balanced", "conservative"]);
-const ACTIVE_WORKLOAD_MODES = new Set(["performance", "competitive", "agentic"]);
-
-// Mode stickiness predicate (rule 7c). Returns true when an autonomous workload switch
-// to `target` should be SUPPRESSED so the system stays in `currentModeId` and rides its
-// bands. Safety/crash targets never reach here (they return earlier in safeAutoTarget).
-function modeStaySuppressesSwitch(target, currentModeId, priority = {}) {
-  const posture = typeof priority === "string" ? priority : priority?.posture;
-  // Extended-inactivity sleep to Conservative is a legitimate "leave the mode" reason
-  // (rule 7b) and is never suppressed.
-  if (posture === "inactivity") {
-    return false;
-  }
-  // Cooling targets must reach the band-first gate so the system can audit/use
-  // the current mode's power band before escalating modes.
-  if (posture === "cooling" || posture === "recovery") {
-    return false;
-  }
-  // Only a drop toward a REST mode is a candidate for suppression. Switching INTO an
-  // active workload mode (Performance / Competitive / Agentic), or climbing to a higher
-  // ceiling, reflects a genuinely different/again-more-demanding workload and is allowed.
-  if (!REST_MODES.has(target)) {
-    return false;
-  }
-  // A stable Balanced/Desktop/Focal-work suggestion means the active workload is
-  // gone. Let it pass into the mode-stability governor, which applies a longer
-  // rest-return dwell to prevent quick flicker between modes.
-  if (isRestModeReturnTarget({ priority, currentModeId, target })) {
-    return false;
-  }
-  const currentCeiling = modeBandCeiling(currentModeId);
-  const targetCeiling = modeBandCeiling(target);
-  if (!Number.isFinite(currentCeiling) || !Number.isFinite(targetCeiling)) {
-    return false;
-  }
-  // Suppress only when the current mode already reaches at least as high as the rest
-  // target — so recovering UP out of Conservative to Balanced (a real capability gain)
-  // is still permitted.
-  return targetCeiling <= currentCeiling;
-}
-
-function isRestModeReturnTarget({ priority = {}, currentModeId = null, target = null } = {}) {
-  if (target !== "balanced" || !ACTIVE_WORKLOAD_MODES.has(currentModeId)) {
-    return false;
-  }
-  const modeHint = typeof priority === "string" ? null : priority?.modeHint;
-  const posture = typeof priority === "string" ? priority : priority?.posture;
-  if (posture === "cooling" || posture === "inactivity") {
-    return false;
-  }
-  return modeHint === "balanced";
-}
-
-export function evaluateIdleReturnTarget({
-  input = {},
-  currentModeId = null,
-  storedMode = null,
-  policy = {}
-} = {}) {
-  if (!storedMode) {
-    return { target: null, clear: false, overdriveBlocked: false, reason: "no idle return mode stored" };
-  }
-  if (input?.isExtendedIdle === true) {
-    return { target: null, clear: false, overdriveBlocked: false, reason: "extended inactivity is still active" };
-  }
-  if (currentModeId !== "conservative") {
-    return { target: null, clear: true, overdriveBlocked: false, reason: "system already left Conservative" };
-  }
-  const thermalAction = policy.thermalState?.recommendedAction || "none";
-  const thermalSeverity = policy.thermalState?.severity || "ok";
-  const thermalSafetyPressure =
-    ["floor", "balanced-downshift", "conservative-cooldown"].includes(thermalAction) ||
-    ["hot", "critical"].includes(thermalSeverity);
-  if (
-    policy.health?.state === "Strained" ||
-    thermalSafetyPressure ||
-    policy.priority?.posture === "cooling" ||
-    policy.failureRemediation?.safetyTargetMode ||
-    policy.failureWatchlist?.autoDownshift
-  ) {
-    return { target: null, clear: false, overdriveBlocked: false, reason: "safety or cooling pressure still owns the mode" };
-  }
-  if (storedMode === "overdrive") {
-    return {
-      target: "balanced",
-      clear: true,
-      overdriveBlocked: true,
-      reason: "Overdrive is user-only; restoring Balanced instead"
-    };
-  }
-  if (storedMode === "conservative") {
-    return { target: null, clear: true, overdriveBlocked: false, reason: "stored mode is already Conservative" };
-  }
-  if (!["balanced", "performance", "competitive", "agentic"].includes(storedMode)) {
-    return { target: null, clear: true, overdriveBlocked: false, reason: "stored mode is not auto-restorable" };
-  }
-  return { target: storedMode, clear: true, overdriveBlocked: false, reason: `input resumed; restoring ${getMode(storedMode).label}` };
-}
-
-export function sessionQualifiedTarget(interactiveDesktop, policy, currentModeId, automations, target) {
-  if (interactiveDesktop || isSafetyAutoTarget(policy, currentModeId, automations, target)) return target;
-  const lockedMode = normalizePowerControl(policy.powerControl).lockedMode;
-  const emergency = policy.thermalState?.severity === "critical" ||
-    policy.thermalState?.recommendedAction === "conservative-cooldown" ||
-    policy.health?.state === "Strained" || policy.crashRecovery?.nextMode ||
-    policy.failureRemediation?.safetyTargetMode || policy.failureWatchlist?.autoDownshift;
-  // A signed-out worker may exit emergency saving without inferring a foreground workload.
-  if (currentModeId === "conservative" && lockedMode !== "conservative" && !emergency) {
-    return lockedMode && lockedMode !== "overdrive" ? lockedMode : "balanced";
-  }
-  return null;
-}
-
-function isSafetyAutoTarget(policy, currentModeId, automations = defaultAutomations, target = null) {
-  if (!target) {
-    return false;
-  }
-  if (automations.crashRecovery !== false && policy.crashRecovery?.nextMode === target) {
-    return true;
-  }
-  if (
-    automations.crashRecovery !== false &&
-    policy.failureWatchlist?.autoDownshift &&
-    ["overdrive", "performance", "competitive"].includes(currentModeId) &&
-    target === "balanced"
-  ) {
-    return true;
-  }
-  if (
-    automations.failureRemediation !== false &&
-    policy.failureRemediation?.safetyTargetMode === target
-  ) {
-    return true;
-  }
-  if (
-    automations.thermalProtection !== false &&
-    policy.thermalState?.severity === "critical" &&
-    ["balanced", "conservative"].includes(target)
-  ) {
-    return true;
-  }
-  if (
-    automations.thermalProtection !== false &&
-    policy.thermalState?.recommendedAction === "conservative-cooldown" &&
-    ["balanced", "conservative"].includes(target)
-  ) {
-    return true;
-  }
-  return (
-    automations.thermalProtection !== false &&
-    policy.health.state === "Strained" &&
-    ["overdrive", "performance", "competitive"].includes(currentModeId) &&
-    target === "balanced"
-  );
-}
-
-export function evaluateModeSwitchStability(previous = {}, {
-  target = null,
-  currentModeId = null,
-  isSafety = false,
-  nowMs = Date.now(),
-  dwellMs = MODE_SWITCH_STABILITY_DWELL_MS,
-  minConfirmations = MODE_SWITCH_STABILITY_CONFIRMATIONS
-} = {}) {
-  if (!target || target === currentModeId) {
-    return { allow: false, reason: "no mode change needed", pending: null };
-  }
-  if (isSafety) {
-    return { allow: true, reason: "safety target bypasses stability dwell", pending: null };
-  }
-  const priorTarget = previous?.target || null;
-  const priorSince = Date.parse(previous?.since || "");
-  const startedAtMs = priorTarget === target && Number.isFinite(priorSince) ? priorSince : nowMs;
-  const confirmations = priorTarget === target ? Math.max(1, Number(previous?.confirmations || 0)) + 1 : 1;
-  const pending = {
-    target,
-    since: new Date(startedAtMs).toISOString(),
-    confirmations
-  };
-  const elapsedMs = Math.max(0, nowMs - startedAtMs);
-  const dwellComplete = elapsedMs >= Math.max(0, Number(dwellMs) || 0);
-  const confirmationsComplete = confirmations >= Math.max(1, Number(minConfirmations) || 1);
-  if (dwellComplete && confirmationsComplete) {
-    return {
-      allow: true,
-      reason: "target remained stable",
-      pending,
-      elapsedMs,
-      confirmations
-    };
-  }
-  const waitReason = !dwellComplete
-    ? `waiting ${formatDurationSummary(Math.max(0, (Number(dwellMs) || 0) - elapsedMs)) || "briefly"} for a stable target`
-    : `waiting for ${Math.max(0, (Number(minConfirmations) || 1) - confirmations)} more confirmation(s)`;
-  return {
-    allow: false,
-    reason: waitReason,
-    pending,
-    elapsedMs,
-    confirmations
-  };
-}
-
-export function modeSwitchStabilityConfig({
-  policy = {},
-  currentModeId = null,
-  target = null,
-  isSafety = false
-} = {}) {
-  const restReturn = !isSafety && isRestModeReturnTarget({
-    priority: policy.priority,
-    currentModeId,
-    target
-  });
-  return {
-    restReturn,
-    dwellMs: restReturn ? REST_MODE_RETURN_DWELL_MS : MODE_SWITCH_STABILITY_DWELL_MS,
-    minConfirmations: restReturn ? REST_MODE_RETURN_CONFIRMATIONS : MODE_SWITCH_STABILITY_CONFIRMATIONS
-  };
-}
-
-// A narrower predicate: targets driven by a genuine crash / failure / hardware-
-// danger signal (NOT thermal/Strained). Gaming supremacy supersedes the thermal
-// mode switch (the power floor sheds heat inside Competitive instead), but it
-// never suppresses a crash/failure downshift — those still move the mode.
-function isCrashOrFailureTarget(policy, currentModeId, automations = defaultAutomations, target = null) {
-  if (!target) {
-    return false;
-  }
-  if (automations.crashRecovery !== false && policy.crashRecovery?.nextMode === target) {
-    return true;
-  }
-  if (automations.failureRemediation !== false && policy.failureRemediation?.safetyTargetMode === target) {
-    return true;
-  }
-  return (
-    automations.crashRecovery !== false &&
-    policy.failureWatchlist?.autoDownshift &&
-    ["overdrive", "performance", "competitive"].includes(currentModeId) &&
-    target === "balanced"
-  );
-}
-
-// Competitive mode authority:
-// confirmed play owns the mode while the in-mode 02-05 band handles ordinary load,
-// hot readings, and unrelated advisories. Safety still exits for a correlated crash,
-// a real remediation downshift, or critical heat confirmed across three observer
-// samples after the Competitive band has reached its cooling floor.
-const GAMING_CRITICAL_SUSTAINED_TICKS = 3;
-
-export function evaluateCompetitiveModeAuthority({
-  currentModeId = null,
-  target = null,
-  telemetry = {},
-  policy = {},
-  automations = defaultAutomations,
-  criticalStreak = 0,
-  resolvedPlan = null
-} = {}) {
-  const priorityConfirmsGame = policy?.priority?.modeHint === "competitive";
-  const identifiedForegroundGame = Boolean(
-    policy?.priority?.game ||
-    telemetry?.game?.confirmed?.foreground === true
-  );
-  const activeGame =
-    priorityConfirmsGame ||
-    identifiedForegroundGame ||
-    isCompetitiveGamingSession(currentModeId, telemetry);
-
-  if (!activeGame) {
-    return { target, activeGame: false, held: false, recovering: false, reason: "no active competitive game" };
-  }
-
-  const crashOrFailurePressure =
-    isCrashOrFailureTarget(policy, currentModeId, automations, target) ||
-    (automations.crashRecovery !== false && Boolean(policy?.crashRecovery?.nextMode)) ||
-    (automations.failureRemediation !== false && Boolean(policy?.failureRemediation?.safetyTargetMode)) ||
-    (automations.crashRecovery !== false && Boolean(policy?.failureWatchlist?.autoDownshift));
-  if (crashOrFailurePressure) {
-    return {
-      target,
-      activeGame: true,
-      held: false,
-      recovering: false,
-      safetyRelease: true,
-      reason: "correlated crash or failure remediation owns the mode"
-    };
-  }
-
-  const critical = automations.thermalProtection !== false && policy?.thermalState?.severity === "critical";
-  if (critical) {
-    // Never climb back into Competitive while the current reading is critical.
-    if (currentModeId !== "competitive") {
-      return { target, activeGame: true, held: false, recovering: false, reason: "critical heat blocks Competitive recovery" };
-    }
-    const sustained = Number(criticalStreak) >= GAMING_CRITICAL_SUSTAINED_TICKS;
-    const floor = MODE_BANDS.competitive.floor;
-    const planAvailable = resolvedPlan?.modeId === "competitive" && Number.isFinite(Number(resolvedPlan?.tier));
-    const bandAtFloor = !planAvailable || Number(resolvedPlan.tier) <= floor;
-    if (sustained && bandAtFloor) {
-      return {
-        target,
-        activeGame: true,
-        held: false,
-        recovering: false,
-        safetyRelease: true,
-        reason: "critical heat persisted at the Competitive cooling floor"
-      };
-    }
-    return {
-      target: null,
-      activeGame: true,
-      held: Boolean(target && target !== currentModeId),
-      recovering: false,
-      reason: sustained
-        ? "critical heat is confirmed; waiting for the Competitive band to reach its cooling floor"
-        : `confirming critical heat (${Math.max(0, Number(criticalStreak) || 0)}/${GAMING_CRITICAL_SUSTAINED_TICKS}) while the Competitive band cools first`
-    };
-  }
-
-  if (currentModeId === "competitive") {
-    return {
-      target: target && target !== currentModeId ? null : target,
-      activeGame: true,
-      held: Boolean(target && target !== currentModeId),
-      recovering: false,
-      reason: "active game owns Competitive; ordinary pressure stays inside its power band"
-    };
-  }
-
-  if (priorityConfirmsGame || identifiedForegroundGame) {
-    return {
-      target: "competitive",
-      activeGame: true,
-      held: false,
-      recovering: currentModeId !== "competitive",
-      reason: "confirmed active game restores Competitive through the normal stability gate"
-    };
-  }
-
-  return { target, activeGame: true, held: false, recovering: false, reason: "game context is not strong enough to restore Competitive" };
-}
 
 export async function createDryRunPlan(modeId = null) {
   const state = await readState();
@@ -6780,10 +5142,9 @@ async function auditLearnedReliefGate({ state, policy, telemetry, ramGate, cpuGa
   });
 }
 
-// Autonomous, learning-governed relief. Runs only under genuine pressure, then
-// records whether the action actually helped so repeated no-op relief (e.g. a
 const RELIEF_GAMING_RAM_EMERGENCY_PCT = 95;
 
+// Autonomous relief under genuine pressure; records efficacy so no-op pulses are not repeated.
 async function maybeAutonomousRelief({ state, telemetry, policy }) {
   const automations = state?.automations || {};
   const now = Date.now();
@@ -7876,6 +6237,26 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
   return observerState;
 }
 
+async function evaluateOverdriveLock(targetModeId, options = {}) {
+  const state = await readState();
+  const decision = overdriveLockDecision({
+    currentModeId: state.modeId,
+    armedAtIso: state.overdriveArmedAt || null,
+    targetModeId,
+    source: options.safety ? "safety" : (options.source || "user")
+  });
+  if (!decision.blocked) {
+    return { blocked: false };
+  }
+  const minutes = Math.floor(decision.remainingSeconds / 60);
+  const seconds = decision.remainingSeconds % 60;
+  return {
+    blocked: true,
+    remainingSeconds: decision.remainingSeconds,
+    message: `Autonomous switch away from user-selected Overdrive declined for another ${minutes}m ${seconds}s. You can change mode yourself at any time; safety downshifts still apply.`
+  };
+}
+
 export function applyMode(modeId, dryRun = true, options = {}) {
   return serializeModeControl(() => applyModeSerialized(modeId, dryRun, options));
 }
@@ -8362,3 +6743,73 @@ export async function runNetworkAction(actionId, options = {}) {
   });
   return result;
 }
+
+wireLabRuntime({
+  captureTelemetry,
+  appendAudit,
+  runNetworkDiagnosis,
+  captureGpu3dByPid,
+  rawForegroundIdentity,
+  getLastConfirmedGame,
+  parseJsonOutput
+});
+
+// Wave 7 facade re-exports (preserve ./system.js import graph).
+export {
+  desktopComfortPreset
+} from "./desktop-comfort.js";
+export {
+  ensureDataDir,
+  readJson,
+  writeJson,
+  runPowerShell,
+  runPowerShellScript,
+  spawnPowerShellScript
+} from "./system-io.js";
+export {
+  normalizeInputTelemetry,
+  buildInactivityStatus,
+  summarizeFanTelemetry,
+  buildReadinessSummary,
+  compactAuditForStatus,
+  STATUS_AUDIT_LIMIT,
+  EXTENDED_IDLE_MS
+} from "./system-telemetry.js";
+export {
+  defaultAutomations,
+  normalizeAutomations,
+  normalizeRuntimeState
+} from "./system-automations.js";
+export {
+  OVERDRIVE_LOCK_MS,
+  overdriveLockDecision,
+  overdriveLockStatus,
+  safeAutoTarget,
+  evaluateIdleReturnTarget,
+  sessionQualifiedTarget,
+  evaluateModeSwitchStability,
+  modeSwitchStabilityConfig,
+  evaluateCompetitiveModeAuthority,
+  isSafetyAutoTarget
+} from "./system-mode.js";
+export {
+  labIrqAudit,
+  labNetworkAdapters,
+  labRestartAdapter,
+  labIrqApply,
+  labIrqRevert,
+  labFrameCheck,
+  labGpuThieves,
+  labInterruptions,
+  labEcoCageAction,
+  labHzCheck,
+  labVramGuard,
+  labDriveBench,
+  normalizeMouseControlRequest,
+  labMouseStatus,
+  labMouseApply,
+  labMouseRestore,
+  getDesktopComfort,
+  setDesktopComfort
+} from "./system-lab.js";
+

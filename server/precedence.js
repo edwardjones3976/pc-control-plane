@@ -181,7 +181,15 @@ export const MODULE_LAYERS = Object.freeze({
     "competitive-tuning.js",
     "sessions.js", "context-sessions.js", "diagnostic-traps.js", "convergence.js", "offenders.js"
   ],
-  L7_orchestrator: ["system.js", "desktop-comfort.js"],
+  L7_orchestrator: [
+    "system.js",
+    "system-io.js",
+    "system-telemetry.js",
+    "system-automations.js",
+    "system-mode.js",
+    "system-lab.js",
+    "desktop-comfort.js"
+  ],
   L8_frontend: ["public/app.js", "public/index.html", "public/styles.css"]
 });
 

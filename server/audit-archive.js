@@ -166,7 +166,6 @@ export async function archiveOldAuditRecords({
       archivedCount += await appendUniqueLines(filePath, group);
     }
 
-    // Archive I/O is outside the write queue; only the active-file replacement holds it.
     const keptCount = await serializeAuditWrite(sourcePath, async () => {
       const latestRaw = await fs.readFile(sourcePath, "utf8");
       const latestKeepLines = latestRaw.split(/\r?\n/).filter((line) => line && !archivedLineSet.has(line));

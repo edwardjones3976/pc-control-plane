@@ -1,3 +1,5 @@
+// Failure signature catalog, event/telemetry matching, watchlist, and diagnostics.
+
 const severityRank = Object.freeze({
   low: 0,
   info: 1,
@@ -87,13 +89,7 @@ export const failureProfiles = Object.freeze([
       "user crash report: EXCEPTION_ACCESS_VIOLATION in a foreground workload",
       "documented access-violation crash pattern"
     ],
-    eventMatchers: [
-      // This profile is
-      // intentionally correlation-gated by policy.analyzeEvents. A random helper's
-      // c0000005 is still reported as an app crash, but cannot masquerade as the
-      // active game and trigger an automatic Competitive downshift.
-      { analysisSubcategory: "foreground-access-violation" }
-    ],
+    eventMatchers: [{ analysisSubcategory: "foreground-access-violation" }],
     autoDownshift: true,
     blockHighModes: true,
     fastPatch: [
@@ -531,14 +527,10 @@ function unique(items, max = 8) {
   const result = [];
   for (const item of items) {
     const value = String(item || "").trim();
-    if (!value || seen.has(value)) {
-      continue;
-    }
+    if (!value || seen.has(value)) continue;
     seen.add(value);
     result.push(value);
-    if (result.length >= max) {
-      break;
-    }
+    if (result.length >= max) break;
   }
   return result;
 }
@@ -617,10 +609,17 @@ function evidenceRank(evidence) {
   return severityRank[evidence.severity] || 0;
 }
 
+function diagnosticsState(active, recentCriticalCount) {
+  const actionable = active.filter((profile) => profile.severity !== "low");
+  if (recentCriticalCount > 0) return "critical";
+  if (actionable.length > 0) return "warning";
+  if (active.length > 0) return "info";
+  return "clear";
+}
+
 export function buildFailureDiagnostics({ telemetry = {}, eventAnalysis = {}, watchlist = null } = {}) {
   const failureWatchlist = watchlist || buildFailureWatchlist({ telemetry, eventAnalysis });
   const active = failureWatchlist.active || [];
-  const actionable = active.filter((profile) => profile.severity !== "low");
   const evidence = active
     .flatMap((profile) =>
       (profile.events || []).map((event) => ({
@@ -643,13 +642,7 @@ export function buildFailureDiagnostics({ telemetry = {}, eventAnalysis = {}, wa
     })
     .slice(0, 12);
 
-  const state = failureWatchlist.recentCriticalCount > 0
-    ? "critical"
-    : actionable.length > 0
-      ? "warning"
-      : active.length > 0
-        ? "info"
-        : "clear";
+  const state = diagnosticsState(active, failureWatchlist.recentCriticalCount);
   const topProfile = active[0] || null;
   const nextAction = failureWatchlist.fastPatchPlan.actions[0]
     || failureWatchlist.hardenedPatchPlan.actions[0]

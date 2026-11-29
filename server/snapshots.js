@@ -7,12 +7,26 @@ function safeStamp() {
   return new Date().toISOString().replace(/[:.]/g, "");
 }
 
+function snapshotId(correlationId) {
+  const slug = String(correlationId || "manual").replace(/[^a-zA-Z0-9_-]/g, "_");
+  return `${safeStamp()}-${slug}`;
+}
+
+function planSummary(plan) {
+  if (!plan) return null;
+  return {
+    targetMode: plan.targetMode,
+    risk: plan.risk,
+    actionIds: (plan.plannedActions || []).map((action) => action.id)
+  };
+}
+
 export async function createSnapshot({ reason, correlationId, state, telemetry, plan }) {
   await fs.mkdir(snapshotsDir, { recursive: true });
   await fs.mkdir(dataDir, { recursive: true });
   const snapshot = {
     schema: "pc-control-plane-snapshot/v2",
-    id: `${safeStamp()}-${String(correlationId || "manual").replace(/[^a-zA-Z0-9_-]/g, "_")}`,
+    id: snapshotId(correlationId),
     createdAt: new Date().toISOString(),
     reason,
     correlationId,
@@ -22,20 +36,11 @@ export async function createSnapshot({ reason, correlationId, state, telemetry, 
     activeWorkload: telemetry?.priorityApp || null,
     foreground: telemetry?.foreground || null,
     activeProcesses: (telemetry?.processes || []).slice(0, 80),
-    planSummary: plan
-      ? {
-          targetMode: plan.targetMode,
-          risk: plan.risk,
-          actionIds: (plan.plannedActions || []).map((action) => action.id)
-        }
-      : null
+    planSummary: planSummary(plan)
   };
   const filePath = path.join(snapshotsDir, `${snapshot.id}.json`);
   await fs.writeFile(filePath, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
-  return {
-    ...snapshot,
-    filePath
-  };
+  return { ...snapshot, filePath };
 }
 
 export async function listSnapshots(limit = 20) {
@@ -60,8 +65,5 @@ export function validateSnapshotCompatibility(snapshot, currentVersions = adapte
       errors.push(`${adapterId} snapshot version ${version} does not match current ${currentVersions[adapterId]}.`);
     }
   }
-  return {
-    ok: errors.length === 0,
-    errors
-  };
+  return { ok: errors.length === 0, errors };
 }

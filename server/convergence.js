@@ -1,13 +1,4 @@
-// convergence.js — invariant re-convergence (the "self-healing" half of the loop).
-// Each observer tick compares the active mode's declared invariants against
-// reality. If an external actor (Windows, vendor utility, manual powercfg)
-// changed something, we re-apply it silently — bounded by a rate limit and a
-// losing-fight backoff so we never enter a tug-of-war with another tool.
-//
-// Gates, in order: autonomy must be auto-safe, state must not be pinned, and
-// the selfHeal automation toggle must be on. Every heal is audited and
-// ledgered with a correlation id; repeated failure disables the invariant for
-// a cooling-off period and warns instead of retrying forever.
+// Re-apply mode invariants when external actors drift settings (rate-limited self-heal).
 import { appendLedgerEvent } from "./ledger.js";
 import { currentPowerPlanName } from "./invariants.js";
 import { resolveAdaptivePlan } from "./power-adaptive.js";
@@ -58,11 +49,7 @@ async function healPowerPlan({ expected, actual, modeLabel, reason = null }) {
   const id = "power-plan";
   const correlationId = `selfheal-${Date.now().toString(36)}`;
 
-  // Intentional adaptation is not a tug-of-war: when the adaptive target itself
-  // moves (load/thermals/learning changed), reset the anti-flap counters so a
-  // normal 03 -> 04 -> 05 climb never trips the rate limit. The rate limit and
-  // losing-fight backoff still apply when we keep re-applying the SAME target
-  // because some external actor keeps reverting it.
+  // Target moved: reset counters so intentional tier changes do not hit rate limits.
   if (healState.lastExpected !== expected) {
     healState.attempts[id] = [];
     healState.consecutiveFailures[id] = 0;
@@ -156,10 +143,6 @@ async function convergeCurrentInvariants({ state, telemetry, policy = null, lear
   }
 
   const mode = getMode(state.modeId);
-  // The desired plan is the adaptive target (load + thermals + learning),
-  // bounded by the mode's band — not a static per-mode constant. Self-heal
-  // converges to THIS, which is also what makes intelligent escalation /
-  // de-escalation happen autonomously.
   const resolved = resolveAdaptivePlan({ modeId: mode.id, telemetry, policy, learning });
   const expectedPower = resolved?.plan || mode.powerPlanName;
   const actualPower = currentPowerPlanName(telemetry);

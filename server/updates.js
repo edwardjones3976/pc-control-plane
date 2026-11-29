@@ -1,8 +1,3 @@
-// updates.js — update awareness (read-only). Pure parser for `winget upgrade`
-// output so the cockpit can surface available app updates with context. The
-// system NEVER installs anything autonomously or silently; applying updates is a
-// user action (a confirmed handoff to winget / Windows Update).
-
 export function parseWingetUpgrades(text) {
   const lines = String(text || "").split(/\r?\n/);
   const headerIdx = lines.findIndex((l) => /\bName\b/.test(l) && /\bId\b/.test(l) && /\bAvailable\b/.test(l));
@@ -17,8 +12,8 @@ export function parseWingetUpgrades(text) {
   for (let i = headerIdx + 1; i < lines.length; i += 1) {
     const line = lines[i];
     if (!line.trim()) continue;
-    if (/^[-\s]+$/.test(line)) continue; // separator row
-    if (/upgrades?\s+available/i.test(line)) break; // footer count
+    if (/^[-\s]+$/.test(line)) continue;
+    if (/upgrades?\s+available/i.test(line)) break;
     if (/package\(s\)\s+have/i.test(line)) break;
     const slice = (a, b) => (a >= 0 ? line.slice(a, b >= 0 ? b : undefined).trim() : "");
     const name = slice(cName, cId);

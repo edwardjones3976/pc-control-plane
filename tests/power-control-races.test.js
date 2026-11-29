@@ -4,7 +4,14 @@ import vm from "node:vm";
 import { test } from "node:test";
 import { editPowerControl, normalizePowerControl } from "../server/power-adaptive.js";
 
-const source = readFileSync(new URL("../server/system.js", import.meta.url), "utf8");
+const source = [
+  "system.js",
+  "system-mode.js",
+  "system-automations.js",
+  "system-io.js",
+  "system-telemetry.js",
+  "system-lab.js"
+].map((name) => readFileSync(new URL(`../server/${name}`, import.meta.url), "utf8")).join("\n");
 function extract(name) {
   const match = new RegExp(`^(?:export )?(?:async )?function ${name}\\(`, "m").exec(source);
   assert.ok(match, `Missing production function ${name}`);

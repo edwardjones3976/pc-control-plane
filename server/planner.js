@@ -85,30 +85,8 @@ function planAction({
   };
 }
 
-export function planPolicy({
-  telemetry,
-  modeId,
-  state = {},
-  history = {},
-  config = {},
-  correlationId = createCorrelationId()
-}) {
-  const targetMode = getMode(modeId || state.modeId || "balanced");
-  const policy = evaluatePolicy(telemetry, { ...state, modeId: targetMode.id });
-  const invariant = getModeInvariant(targetMode.id);
-  const desiredState = desiredStateForMode(targetMode.id);
-  // The desired power plan is the adaptive target for this mode given the
-  // telemetry in the plan (load + thermals; learning passed via config when
-  // available), bounded by the mode's band — not the static baseline constant.
-  const adaptive = resolveAdaptivePlanStateless({
-    modeId: targetMode.id,
-    telemetry,
-    policy,
-    learning: config.learning || null
-  });
-  const targetPowerPlan = adaptive?.plan || desiredState.powerPlan;
-  const activePowerPlan = currentPowerPlanName(telemetry);
-  const currentState = {
+function buildCurrentState(state, telemetry, policy, activePowerPlan) {
+  return {
     modeId: state.modeId || "balanced",
     modeLabel: getMode(state.modeId).label,
     powerPlan: activePowerPlan,
@@ -121,34 +99,10 @@ export function planPolicy({
     hardwareSignals: policy.eventAnalysis.hardwareSignals.length,
     failureSignals: policy.failureWatchlist?.activeCount || 0
   };
-  const diffs = [];
-  const actions = [];
-  const refusalReasons = [];
-  const nowMs = Number(config.nowMs) || Date.now();
-  const cooldownMs = Number(config.cooldownMs) || 20000;
-  const cooldown = config.ignoreModeCooldown
-    ? { active: false, remainingMs: 0 }
-    : modeCooldown(state, nowMs, cooldownMs);
+}
 
-  function addDiff(field, current, desired) {
-    diffs.push({
-      field,
-      current,
-      desired,
-      matches: current === desired
-    });
-  }
-
-  function refuse(message, details = {}) {
-    refusalReasons.push({ message, ...details });
-  }
-
-  addDiff("mode", currentState.modeId, desiredState.modeId);
-  addDiff("powerPlan", currentState.powerPlan, targetPowerPlan);
-  if (desiredState.priorityApp?.configRequired) {
-    addDiff("sessionPrep.framePacing", "unknown", desiredState.priorityApp.framePacing || "unrestricted");
-  }
-
+function checkPlanRefusals(targetMode, policy, refuse) {
+  const invariant = getModeInvariant(targetMode.id);
   if (invariant.refusalWhenStrained && policy.health.state === "Strained") {
     refuse(`${targetMode.label} is refused while health is Strained.`, {
       field: "health",
@@ -166,7 +120,16 @@ export function planPolicy({
       desired: "No recent critical crash signatures"
     });
   }
+}
 
+function appendCorePlanActions(actions, {
+  currentState,
+  targetMode,
+  targetPowerPlan,
+  adaptive,
+  desiredState,
+  cooldown
+}) {
   if (currentState.modeId !== targetMode.id) {
     actions.push(
       planAction({
@@ -217,7 +180,9 @@ export function planPolicy({
       })
     );
   }
+}
 
+function appendDiagnosticActions(actions, policy) {
   if (policy.offenders.length > 0) {
     actions.push(
       planAction({
@@ -249,6 +214,7 @@ export function planPolicy({
       })
     );
   }
+
   if (policy.failureWatchlist?.activeCount > 0) {
     const topFailure = policy.failureWatchlist.active[0];
     actions.push(
@@ -265,6 +231,7 @@ export function planPolicy({
       })
     );
   }
+
   if (policy.fastPatchPlan?.active) {
     actions.push(
       planAction({
@@ -280,9 +247,64 @@ export function planPolicy({
       })
     );
   }
+}
 
-  const blockedActions = actions.filter((action) => action.status === "blocked");
-  for (const action of blockedActions) {
+export function planPolicy({
+  telemetry,
+  modeId,
+  state = {},
+  history = {},
+  config = {},
+  correlationId = createCorrelationId()
+}) {
+  const targetMode = getMode(modeId || state.modeId || "balanced");
+  const policy = evaluatePolicy(telemetry, { ...state, modeId: targetMode.id });
+  const desiredState = desiredStateForMode(targetMode.id);
+  const adaptive = resolveAdaptivePlanStateless({
+    modeId: targetMode.id,
+    telemetry,
+    policy,
+    learning: config.learning || null
+  });
+  const targetPowerPlan = adaptive?.plan || desiredState.powerPlan;
+  const activePowerPlan = currentPowerPlanName(telemetry);
+  const currentState = buildCurrentState(state, telemetry, policy, activePowerPlan);
+
+  const diffs = [];
+  const actions = [];
+  const refusalReasons = [];
+  const nowMs = Number(config.nowMs) || Date.now();
+  const cooldownMs = Number(config.cooldownMs) || 20000;
+  const cooldown = config.ignoreModeCooldown
+    ? { active: false, remainingMs: 0 }
+    : modeCooldown(state, nowMs, cooldownMs);
+
+  function addDiff(field, current, desired) {
+    diffs.push({ field, current, desired, matches: current === desired });
+  }
+
+  function refuse(message, details = {}) {
+    refusalReasons.push({ message, ...details });
+  }
+
+  addDiff("mode", currentState.modeId, desiredState.modeId);
+  addDiff("powerPlan", currentState.powerPlan, targetPowerPlan);
+  if (desiredState.priorityApp?.configRequired) {
+    addDiff("sessionPrep.framePacing", "unknown", desiredState.priorityApp.framePacing || "unrestricted");
+  }
+
+  checkPlanRefusals(targetMode, policy, refuse);
+  appendCorePlanActions(actions, {
+    currentState,
+    targetMode,
+    targetPowerPlan,
+    adaptive,
+    desiredState,
+    cooldown
+  });
+  appendDiagnosticActions(actions, policy);
+
+  for (const action of actions.filter((entry) => entry.status === "blocked")) {
     refuse(action.refusalReason || `${action.label} is blocked.`, { actionId: action.id });
   }
 

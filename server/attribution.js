@@ -1,21 +1,10 @@
-// attribution.js — root-cause attribution for memory/CPU pressure.
-//
-// Pure + advisory. It turns "RAM/CPU is high" into "process X is the cause" by
-// ranking the heaviest processes and recognizing two failure shapes:
-//   - duplicate/runaway: the same app spawned many times, each holding a lot of
-//     committed memory (the exact 170 GB edge_engine signature);
-//   - leak-like: one process whose committed memory far exceeds its resident
-//     working set — memory a working-set trim can never reclaim.
-//
-// It NEVER kills, suspends, or constrains anything. Protected/agentic tooling is
-// flagged so the system never suggests stopping it autonomously; any "stop the
-// extra copies" suggestion is advice for the user, not an action.
+// Pure RAM/CPU pressure attribution: duplicate-runaway and leak-like suspects; advisory only (no kill/suspend).
 
 export const ATTRIBUTION_TUNING = Object.freeze({
-  leakPrivateMB: 3000,     // a single process committing at least this much...
-  leakRatio: 4,            // ...with committed >= ratio x resident => leak-like
-  duplicateCount: 3,       // this many instances of one app...
-  duplicateEachMB: 1000,   // ...each committing at least this much => runaway dups
+  leakPrivateMB: 3000,
+  leakRatio: 4,
+  duplicateCount: 3,
+  duplicateEachMB: 1000,
   topN: 6
 });
 
@@ -41,7 +30,6 @@ export function attributeResourcePressure({ processes = [], isProtected = () => 
 
   const suspects = [];
 
-  // Duplicate / runaway: group by normalized name + path.
   const groups = new Map();
   for (const p of procs) {
     const key = `${p.name.toLowerCase()}|${(p.path || "").toLowerCase()}`;
@@ -70,7 +58,6 @@ export function attributeResourcePressure({ processes = [], isProtected = () => 
 
   const duplicateNames = new Set(suspects.map((s) => s.name.toLowerCase()));
 
-  // Leak-like: a single process committing far more than is resident.
   for (const p of byPrivate) {
     if (duplicateNames.has(p.name.toLowerCase())) continue;
     if (p.privateMB >= t.leakPrivateMB && p.workingSetMB > 0 && p.privateMB >= p.workingSetMB * t.leakRatio) {

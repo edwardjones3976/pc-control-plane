@@ -1,9 +1,4 @@
-// ml-governor.js - safety-shielded autonomous decision governor.
-//
-// This is the bridge from the current Level 2 learner (rolling scores,
-// guardrails, efficacy counters) toward Level 5 autonomy. It does not replace
-// hard policy. It converts telemetry + learned evidence into a ranked set of
-// ALLOWED actions, then leaves execution to the existing deterministic handlers.
+// Ranks allowed autonomous actions from telemetry and learning; execution stays on deterministic handlers.
 
 const GOVERNOR_SCHEMA = "pc-control-plane-ml-governor/v1";
 

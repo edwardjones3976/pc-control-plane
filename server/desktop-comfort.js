@@ -1,4 +1,4 @@
-// Desktop Comfort scheduling and state; Windows effects are injected by system.js.
+// Desktop Comfort schedule/state; display effects live in system.js.
 import { isDayAt, scheduleFor, validZone } from "../public/comfort-model.js";
 export const comfortDefaults = Object.freeze({ enabled: false, day: "07:00", evening: "20:00", strength: 85, override: null });
 const validTime = (value) => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);

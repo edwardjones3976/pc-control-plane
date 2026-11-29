@@ -3,7 +3,6 @@ using System.IO;
 
 internal enum ResidencyState { Off, Owned, Conflict }
 
-// The persisted exact command is an ownership receipt, not an enabled-state claim.
 internal static class ResidencyPolicy
 {
     internal const string RunName = "PCControlPlane.DesktopPreview";

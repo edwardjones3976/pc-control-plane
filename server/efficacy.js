@@ -1,20 +1,10 @@
-// efficacy.js — did an autonomous action actually help?
-//
-// Generalizes the relief effectiveness/backoff idea to EVERY autonomous action
-// (mode switch, power change, relief): record a target metric before and after,
-// learn what helps on this host, and surface what doesn't. Pure helpers;
-// system.js owns persistence and the before/after capture.
-//
-// Suppress-only and advisory: learning here can flag or (for self-bounded
-// actions like relief) hold back an action that doesn't move its metric. It
-// never makes an action more aggressive and never blocks a safety response.
+// Per-action efficacy counters from before/after metrics; suppress-only, advisory (system.js persists).
 
 const MAX_SAMPLES = 20;
 const MAX_ACTIONS = 50;
 const MIN_RUNS_TO_JUDGE = 4;
 const LOW_EFFICACY_PCT = 25;
 
-// Health as a number so before/after is comparable: higher is healthier.
 export function healthScore(state) {
   const s = String(state || "").toLowerCase();
   if (s.includes("strain")) return 0;
@@ -78,8 +68,6 @@ export function summarizeEfficacy(store = {}) {
   };
 }
 
-// Whether autonomy should keep performing a self-bounded action given its
-// learned efficacy on this host. Safety responses must NOT be gated by this.
 export function efficacyAllows(store, action, { influence = true } = {}) {
   if (!influence) return { allowed: true, reason: "learning influence off" };
   const v = normalizeEfficacy(store).actions[String(action || "")];
