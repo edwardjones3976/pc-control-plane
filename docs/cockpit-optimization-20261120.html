@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC Control Plane optimization verification</title>
+<style>
+body{font:16px/1.6 "Segoe UI",sans-serif;margin:32px auto;padding:0 24px;max-width:960px;color:#18212a;background:#fff}
+h1{font-size:28px}h2{font-size:21px;margin-top:28px}table{border-collapse:collapse;width:100%}th,td{padding:10px;text-align:left;border-bottom:1px solid #ccd4da;vertical-align:top}code{overflow-wrap:anywhere}a{color:#0068a6}
+</style>
+<h1>PC Control Plane: focused optimization and cleanup</h1>
+<h2>FlightDeck: trustworthy monitoring and recovery</h2>
+<p><strong>Mission:</strong> make the existing Windows cockpit understandable and dependable for its owner during normal use and interruptions, without changing autonomous decisions or adding background services. The current batch ends when connection, cached-data, recovery, and action-feedback journeys pass reproducible browser checks and the authorized frontend files are verified as served. This is not the desktop installer's production release.</p>
+<p><strong>Ownership:</strong> Edward sets scope; the current OpenAI interactive session authors this batch. Current global peer rules supersede historical role titles. No delegate or independent reviewer has been assigned. No new persistent Goal or unattended loop was created.</p>
+<table><tr><th>Priority / finding</th><th>Implemented acceptance check</th></tr>
+<tr><td>High: Running/Live stayed green after connection loss</td><td>Distinct connecting, reconnecting, delayed, cached and paused states; retained values remain visible but labelled as last readings. Health assessment and network quality no longer imply current confirmation while disconnected.</td></tr>
+<tr><td>High: successful action could be reported as failed when readback disconnected</td><td>Success remains acknowledged, with a separate monitoring-refresh warning. Exactly one mocked action is sent, with no automatic replay.</td></tr>
+<tr><td>High: action cleanup could re-enable an inactive window</td><td>Ownership loss leaves mutation controls disabled while preserving the overlay's refresh control.</td></tr>
+<tr><td>Medium: no direct recovery from an initial connection failure</td><td>Keyboard-accessible Retry connection shares the existing single-flight status request and recovers without a page reload or control command.</td></tr>
+</table>
+<p>First-time users can distinguish no data from healthy data; returning users retain their readings; frequent users avoid duplicate retries; interrupted users see what succeeded and what remains unverified. Frequency in actual use is UNKNOWN. Tests are synthetic, not user interviews or live Windows-action validation.</p>
+<h3>Focused product research</h3>
+<p>Official references checked on November 20, 2026: <a href="https://learn.microsoft.com/en-us/windows/powertoys/awake">PowerToys Awake</a> documents state-specific tray feedback; <a href="https://autodarkmode.app/">Auto Dark Mode</a> presents conditions, schedule and explicit postponement; <a href="https://getfancontrol.com/">Fan Control</a> describes a focused sensor-driven interface. These are documented/vendor-reported capabilities, not products tested on this PC. The original PCP improvement applies the shared principle of clear state and bounded controls; no vendor code, visuals or new dependencies were copied.</p>
+<h3>Release gates and next work</h3>
+<ul>
+<li>PASS for this frontend batch: 60 PowerShell-free tests; 196 architecture checks; server --check; cockpit interruption/recovery, 14 Comfort layouts and 3 Lab layouts; responsive widths and enlarged text; no uncaught page errors.</li>
+<li>Preserved: no automatic mutation retries, no new privileges or data collection, protected power/thermal rules, existing manual confirmation and owner-session checks.</li>
+<li>PENDING for a production desktop release: genuine independent review, installer/rollback qualification, live Windows collector acceptance, assistive-technology and high-contrast checks, whole-process resource profiling.</li>
+<li>BLOCKED by the PowerShell freeze: full legacy suite and backend activation. No workaround or changed authority is implied.</li>
+<li>Next required segment: separate the remaining Windows-dependent qualification from safe offline tests, then qualify the exact desktop candidate with an authorized independent reviewer. Its calendar finish is UNKNOWN while execution/review prerequisites remain unresolved.</li>
+<li>Optional later ideas, not this batch's finish line: compact sensor provenance on demand; retained per-view navigation context; a concise diagnostic export explaining unavailable measurements.</li>
+</ul>
+<p>Initial batch forecast: 15-30 minutes, moderate confidence, one writer and serial browser tests. Implementation and regression checks completed ahead of that estimate. The source patch is applied, rollback checks pass, and those exact source files passed isolated browser qualification. A 2026-11-21 read-only loopback check reported HTTP 200 on <code>/</code>; prior “connection refused” notes are stale evidence. Re-check before claiming downtime. No patch replay or engine restart was attempted for this co-author batch. Evidence is recorded in <code>output/flightdeck-20261120/task-receipt.json</code>.</p>
+<p>Owner-authorized responsiveness, resource-use and alignment pass using Desk Code and REA. This is not qualification of a new desktop installer or a claim that every historical project issue is closed.</p>
+<h2>Delivered</h2>
+<ul>
+<li>Stable telemetry card nodes and unchanged-markup suppression. Unchanged mode updates preserve keyboard focus.</li>
+<li>One shared status request at a time, with one queued fresh read when required.</li>
+<li>Hidden cockpit panels no longer rebuild on every status update. Visibility reads are grouped before DOM writes.</li>
+<li>A short timer followed by one animation frame replaces repeated animation callbacks while waiting to display a finished reading.</li>
+<li>Responsive card sizing, normal-flow charts, larger base text, visible keyboard focus, reduced-motion support and zoom-safe rails.</li>
+<li>Server stream backpressure guard implemented and unit-tested, but not activated in the running engine.</li>
+</ul>
+<h2>Measured results</h2>
+<table><tr><th>Check</th><th>Result</th></tr>
+<tr><td>Repeated unchanged telemetry snapshots</td><td>700 child-list mutations before; 0 after across 100 measured full-status renders following warmup.</td></tr>
+<tr><td>Illustrative render timing</td><td>Latest paired run: 2.87 ms before, 2.115 ms after. Timing varied between runs; this is a synthetic browser measurement, not a whole-PC CPU/RAM reduction claim.</td></tr>
+<tr><td>Focused PowerShell-free regression suite</td><td>59 passed, 0 failed. Post-cleanup render/client rerun: 11 passed.</td></tr>
+<tr><td>Architecture and server checks</td><td>196/196 architecture checks; server --check passed; git diff --check passed.</td></tr>
+<tr><td>Cockpit browser qualification</td><td>390, 640, 960, 1280, 1536 and 1920px widths; 150% and 200% CSS enlargement. No page overflow, telemetry chart/detail overlap or uncaught page errors. Deployed frontend tested again with mocked APIs.</td></tr>
+<tr><td>Existing Comfort and Lab UI tests</td><td>Comfort: 14 layouts and interaction checks passed. Lab: 3 layouts and confirmation/cancellation checks passed. Windows writes were mocked.</td></tr>
+</table>
+<h2>REA evidence</h2>
+<p>REA analyzed the selected application JavaScript before and after editing. Final analysis parsed five selected modules with no parse failures; graph coverage is partial and does not prove runtime behavior.</p>
+<ul>
+<li>Initial graph: <code>ev_fd52a935160ef61c401ba5a372f769781cfdea8730427ac10a6a307ecbb17f36</code></li>
+<li>Intermediate comparison: <code>ev_1ffa2ada202949a7c758ca5ac597788c28f80c34b5b84432a5109ab903f89d14</code>, partial coverage.</li>
+<li>Final graph: <code>ev_4c13560fff3d9e4089ac5e81757d85e8ba72121ff3fb1625a4a5047f77ebd73f</code></li>
+</ul>
+<p>A timer API trace returned no match in the partial graph and is not treated as proof of absence. A final cross-version comparison could not reuse the initial evidence after the tool session changed; the final static analysis and browser checks stand separately.</p>
+<h2>Deployment and rollback</h2>
+<p>Only <code>public/app.js</code>, <code>public/styles.css</code> and the new <code>public/render-state.js</code> were applied to the existing source served on port 8792. HTTP 200 responses matched disk hashes. Existing Comfort code and the live request client were preserved. No engine restart, Windows setting change, commit, push or installer rebuild occurred.</p>
+<p>The generated frontend-only patch, original live files, hashes, browser results and execution receipts are under <code>output/optimization-20261120</code>. Reversal must first verify the current files still match the deployment manifest; do not overwrite later edits.</p>
+<h2>Cleanup boundaries and remaining checks</h2>
+<p>The repository has <code>master</code>, not <code>main</code>. Cleanup compared against that baseline and the task's pre-edit snapshot, removed redundant responsive rules and stale comments, and preserved unrelated dirty changes and intentional safety boundaries.</p>
+<p>The full <code>npm test</code> command and live collector testing remain blocked by the owner's PowerShell freeze. The legacy suite explicitly executes PowerShell. Backend activation, real telemetry acceptance, whole-process resource profiling, independent review and installer qualification remain unverified.</p>
+</html>

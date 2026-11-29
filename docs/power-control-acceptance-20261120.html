@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC Control Plane - Power Controls Acceptance</title>
+<style>body{font:16px/1.6 "Segoe UI",sans-serif;max-width:1000px;margin:32px auto;padding:0 24px;color:#19232b}h1{font-size:28px}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:10px;vertical-align:top;border-bottom:1px solid #c9d1d9}code{overflow-wrap:anywhere}</style>
+<h1>Power Controls and Desktop Acceptance</h1>
+<p>November 20, 2026. <strong>Repaired engine is live and browser power controls passed live checks. Installed-product acceptance remains incomplete.</strong></p>
+<h2>Delivered source</h2>
+<ul>
+<li>Routine inactivity and ordinary RAM pressure no longer choose Conservative. Normal automatic modes stay at 03 or above; declared bands remain available for explicit manual selection and emergency cooling.</li>
+<li>Persistent mode lock and per-mode power-level selection, with native yellow buttons, disabled out-of-band choices, Automatic reset, stale-mode validation and requested/actual distinction.</li>
+<li>Emergency safety remains authoritative. Thermal thresholds and sensor calibration are unchanged.</li>
+<li>All control-state writers share one queue. Atomic state publication and fail-closed reads protect saved choices. Verified Windows readback is required before committing a mode.</li>
+<li>Legacy Apply Plan, session start and Panic Restore use the same lock/readback semantics. Signed-out emergency recovery cannot become an indefinite Conservative hold.</li>
+<li>Existing WPF desktop extended with an original emblem, tray-only launch and duplicate-window reopening. Startup and shortcut writes are disabled in the preview after ownership-race review; these capabilities are not delivered.</li>
+</ul>
+<p>See the <a href="power-controls-20261120.html">power-control contract</a> and <a href="desktop-residency-20261120.html">desktop build and activation record</a>.</p>
+<h2>Evidence</h2>
+<table><thead><tr><th>Check</th><th>Result</th><th>Boundary</th></tr></thead><tbody>
+<tr><td>Architecture</td><td>196/196 passed</td><td>Registry/source checks</td></tr>
+<tr><td>Main application suite</td><td>Passed</td><td>Legacy Windows shell integration explicitly skipped</td></tr>
+<tr><td>Node tests</td><td>108 passed, zero failed, one skipped</td><td>Skipped live Windows color-mapping integration; no PowerShell executed</td></tr>
+<tr><td>Power-control regressions</td><td>41 passed</td><td>8 backend, 12 UI, 21 race/recovery/storage; included in Node total</td></tr>
+<tr><td>Server check and whitespace</td><td>Passed</td><td>No live observer startup</td></tr>
+<tr><td>Edge browser controls</td><td>Lock, level selection, reload, Automatic and unlock passed</td><td>Real browser with mocked API; no Windows writes</td></tr>
+<tr><td>Responsive browser layout</td><td>No page overflow or browser errors</td><td>390-1920px; 150/200% CSS zoom approximates scaling, not physical Windows DPI acceptance</td></tr>
+<tr><td>Desktop build</td><td>Zero errors/warnings; 49 isolated checks passed</td><td>Repaired unsigned, framework-dependent preview; not an installer</td></tr>
+<tr><td>Native offline smoke</td><td>Overview, Performance Lab and Comfort passed</td><td>Exact candidate; offline fixtures, not live engine controls</td></tr>
+<tr><td>Native tray lifecycle</td><td>Passed on earlier candidate</td><td>No initial WebView, duplicate-window activation, close/reopen and tray Exit verified. Historical evidence does not qualify the rebuilt candidate.</td></tr>
+<tr><td>Live browser power controls</td><td>Passed in Conservative and Agentic Work</td><td>Real API: lock, select already-active 03, reload persistence, actual/target readback, Automatic and unlock; no browser errors. Original unlocked/automatic preferences restored.</td></tr>
+<tr><td>Live emergency recovery</td><td>Passed</td><td>Observer autonomously left saved Conservative for Agentic Work. Actual and target 03 Balanced; observer error null.</td></tr>
+<tr><td>Desktop public payload</td><td>11/11 files match current source</td><td>Final parent hash comparison</td></tr>
+</tbody></table>
+<h2>Live state and remaining gates</h2>
+<p>Latest native Windows readback reports <strong>03 - Balanced Mode (Daily Driver)</strong>,
+GUID <code>35d6ae95-9091-489e-9003-4ec5116ae712</code>. Earlier this task Windows reported
+01 Power Saver. This lane made no power-plan write, so the intervening switch is not attributed to this repair.</p>
+<p>The owner approved Desk Code-only PowerShell policy reconciliation. All thirty policy tests
+passed; Cursor reviewed the narrow change. The existing daemon was reloaded with an
+exact-process stop, not a tree kill, after active work drained. No queued work was rewritten
+or interrupted wake requeued. Live PowerShell version readback: 5.1.26100.10066. Other routes
+and protected-target/destructive-operation gates remain restricted.</p>
+<p>PCP's old lock named PID 16092, now owned by an unrelated Python process. Its stale record
+was archived after identity and empty-port checks; the Python process was untouched.
+The repaired engine started as PID 23832 from this worktree, using the original data directory.
+State, recovery and tuning records were backed up before launch. HTTP status returned 200.
+The engine is not elevated: CPU/RAM/storage sensors accurately report that elevation is needed.</p>
+<p>Final native readback and HTTP status agree on Agentic Work / 03 Balanced. Mode lock is
+off, manual tier selections are cleared, automatic floor is 03, and the observer error is null.
+Plan 03 has a pre-existing AC processor maximum of 80%; this pass did not edit plan values.
+That separate cap remains relevant when investigating reduced performance.</p>
+<p>No production installer, service activation, startup registration, Desktop shortcut creation,
+sign-out or reboot acceptance was performed. The native preview remains read-only; the live
+browser is the verified control surface. Do not advertise the unsigned, unbundled candidate as
+the completed installed application. Preserve existing 0.8.1 installer gates.</p>
+<p>Native tray lifecycle evidence is recorded separately in the desktop residency handoff.
+Source checks cannot guarantee freedom from Windows, driver or hardware crashes.</p>
+<p>Cold tray RSS: 56.58 MiB (14.77 MiB private). After one GUI open/close: 140.86 MiB RSS
+(86.52 MiB private). WebView children exited, but host memory did not return to the cold
+baseline; long-duration memory behavior remains unqualified. Startup and shortcut registration,
+physical tray mouse interactions and actual sign-in were not tested.</p>
+<h2>Review and authorship</h2>
+<p>Parent authored backend, regression integration and browser qualification. Kant authored
+the UI, then cross-reviewed the parent backend and added race/recovery/storage tests.
+Maxwell authored the desktop residency changes and isolated/native desktop checks.
+Three backend review findings were repaired before the final suite: stale whole-state writes,
+signed-out Conservative recovery and the older Apply Plan lock-transfer path.</p>
+<p>These were task-specific subagents, not standing provider appointments. Inherited model/high
+effort was requested; server-executed settings were not independently verified. No quality
+escalations, paid speed changes, commit, push or publication occurred. Existing unrelated dirty
+work was preserved. Same-family cross-review is not a substitute for production release review.</p>
+<h2>Selected receipts</h2>
+<ul><li>Final suite: <code>52b94620-198c-472b-91b0-548c864d4424</code></li>
+<li>Server check: <code>14cb5b13-cdf3-4b1c-b7b4-f0c592b209f1</code></li>
+<li>Final whitespace check: <code>49ea98e3-1348-416c-9de7-d0f07e00515d</code></li>
+<li>Browser interactions/layout: <code>3da778cc-c934-425c-899d-967116a07bb7</code></li>
+<li>Native offline smoke: <code>b4f292e8-52c5-43d0-8eba-e05e7d47db43</code></li>
+<li>Public payload parity: <code>489ce048-b26c-415d-b7d4-99a26678a30f</code></li>
+<li>Native tray lifecycle: <code>63eee41b-8577-4bcb-aaa0-61243d176501</code></li>
+<li>QA process cleanup: <code>659aedb6-bf07-4b63-8fff-0897d8109100</code></li>
+<li>Latest Windows plan: <code>9b588afa-2fbe-4934-9aec-4278b7c38b7a</code></li>
+<li>Desk Code reload: <code>a2d4364c-e13b-4b9d-b276-7badaa1eff62</code></li>
+<li>Live PowerShell readback: <code>0d8e65ac-6234-4baf-a721-0c40b9f69090</code></li>
+<li>PCP launch: <code>8d049e31-b62f-4fc7-8f07-86536f73f1e2</code></li>
+<li>Live Agentic controls: <code>93229752-ed58-4864-bcef-41ab8b4f61a2</code></li>
+<li>Automatic emergency exit: <code>530ddfb6-12f6-44d2-b7c9-67b7fc68c2c1</code></li>
+<li>Final live status and native plan: <code>28e0cbe0-ec84-42db-9510-0a1455dfd273</code></li>
+<li>Complete Desk Code policy suite: <code>a3dfdef9-5a22-4b53-8df5-d2d8d1c233da</code></li>
+</ul></html>

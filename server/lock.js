@@ -26,6 +26,7 @@ async function readLock(file) {
   }
 }
 
+// Serialize stale-owner recovery too: two launches must not delete each other's new lock.
 async function withOwnershipGuard(file, operation) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const guard = `${file}.claim`;

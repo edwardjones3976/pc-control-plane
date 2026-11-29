@@ -1,8 +1,18 @@
+// convergence.js — invariant re-convergence (the "self-healing" half of the loop).
+// Each observer tick compares the active mode's declared invariants against
+// reality. If an external actor (Windows, vendor utility, manual powercfg)
+// changed something, we re-apply it silently — bounded by a rate limit and a
+// losing-fight backoff so we never enter a tug-of-war with another tool.
+//
+// Gates, in order: autonomy must be auto-safe, state must not be pinned, and
+// the selfHeal automation toggle must be on. Every heal is audited and
+// ledgered with a correlation id; repeated failure disables the invariant for
+// a cooling-off period and warns instead of retrying forever.
 import { appendLedgerEvent } from "./ledger.js";
 import { currentPowerPlanName } from "./invariants.js";
 import { resolveAdaptivePlan } from "./power-adaptive.js";
 import { getMode } from "./policy.js";
-import { appendAudit, setPowerPlanByName } from "./system.js";
+import { appendAudit, setPowerPlanByName, readState, serializeModeControl } from "./system.js";
 
 const MAX_HEALS_PER_HOUR = 4;
 const LOSING_FIGHT_THRESHOLD = 3;
@@ -48,9 +58,16 @@ async function healPowerPlan({ expected, actual, modeLabel, reason = null }) {
   const id = "power-plan";
   const correlationId = `selfheal-${Date.now().toString(36)}`;
 
+  // Intentional adaptation is not a tug-of-war: when the adaptive target itself
+  // moves (load/thermals/learning changed), reset the anti-flap counters so a
+  // normal 03 -> 04 -> 05 climb never trips the rate limit. The rate limit and
+  // losing-fight backoff still apply when we keep re-applying the SAME target
+  // because some external actor keeps reverting it.
   if (healState.lastExpected !== expected) {
     healState.attempts[id] = [];
     healState.consecutiveFailures[id] = 0;
+    delete healState.disabledUntil[id];
+    delete healState.lastDisableReason[id];
     healState.lastExpected = expected;
   }
 
@@ -119,8 +136,18 @@ async function healPowerPlan({ expected, actual, modeLabel, reason = null }) {
   return { id, healed };
 }
 
-export async function convergeInvariants({ state, telemetry, policy = null, learning = null }) {
+export function convergeInvariants(context) {
+  return serializeModeControl(() => convergeCurrentInvariants(context));
+}
+
+async function convergeCurrentInvariants({ state, telemetry, policy = null, learning = null }) {
   const results = { healed: [], skipped: [] };
+  const currentState = await readState();
+  if (currentState.modeId !== state.modeId ||
+      JSON.stringify(currentState.powerControl) !== JSON.stringify(state.powerControl)) {
+    results.skipped.push({ id: "power-plan", skipped: "user-control-changed" });
+    return results;
+  }
   if (state.autonomy !== "auto-safe" || state.pinned) {
     return results;
   }
@@ -129,6 +156,10 @@ export async function convergeInvariants({ state, telemetry, policy = null, lear
   }
 
   const mode = getMode(state.modeId);
+  // The desired plan is the adaptive target (load + thermals + learning),
+  // bounded by the mode's band — not a static per-mode constant. Self-heal
+  // converges to THIS, which is also what makes intelligent escalation /
+  // de-escalation happen autonomously.
   const resolved = resolveAdaptivePlan({ modeId: mode.id, telemetry, policy, learning });
   const expectedPower = resolved?.plan || mode.powerPlanName;
   const actualPower = currentPowerPlanName(telemetry);

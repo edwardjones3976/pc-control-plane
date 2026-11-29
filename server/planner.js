@@ -97,6 +97,9 @@ export function planPolicy({
   const policy = evaluatePolicy(telemetry, { ...state, modeId: targetMode.id });
   const invariant = getModeInvariant(targetMode.id);
   const desiredState = desiredStateForMode(targetMode.id);
+  // The desired power plan is the adaptive target for this mode given the
+  // telemetry in the plan (load + thermals; learning passed via config when
+  // available), bounded by the mode's band — not the static baseline constant.
   const adaptive = resolveAdaptivePlanStateless({
     modeId: targetMode.id,
     telemetry,

@@ -41,6 +41,7 @@ internal sealed class EngineSupervisor : IDisposable
                 start.Environment.Remove(variable);
         start.Environment["PC_CONTROL_DATA_DIR"] = dataDirectory;
         start.Environment["PC_CONTROL_OWNERSHIP_DIR"] = ownershipDirectory;
+        // The live worker and legacy engine must not both acquire a listener.
         start.Environment["PC_CONTROL_PORT"] = readOnly ? "0" :
             EnginePort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var key = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
@@ -175,6 +176,7 @@ internal sealed class EngineSupervisor : IDisposable
         }
         finally
         {
+            // Preserve evidence if shutdown or ownership is uncertain.
             if (exited && !File.Exists(Path.Combine(data.FullName, "server.lock.json")))
             {
                 foreach (var file in data.GetFiles()) file.Delete();

@@ -1,3 +1,14 @@
+// presentmon.js — real frame-time capture so session outcome scores measure
+// actual smoothness (1% lows, stutter) instead of GPU-utilization proxies.
+//
+// PresentMon is Intel's free ETW-based frame-timing tool. We locate an existing
+// copy (env override, WinGet package, PATH, or common install dirs) and run a
+// short scoped capture. If it isn't present, every
+// entry point degrades gracefully and scoring falls back to the proxy.
+//
+// Capture requires admin ETW access in most setups; a failed/again-graceful
+// run is treated as "frame stats unavailable", never an error that disturbs
+// the observer loop.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -157,6 +168,9 @@ export async function findPresentMon() {
   return cachedPath;
 }
 
+// Pure: parse PresentMon CSV text into an array of frame-time milliseconds.
+// Tolerates either modern (MsBetweenPresents) or legacy column naming and
+// any column order. Exported for unit testing.
 export function parseFrameCsv(text) {
   const lines = String(text || "")
     .split(/\r?\n/)
@@ -182,6 +196,9 @@ export function parseFrameCsv(text) {
   return frames;
 }
 
+// Pure: turn frame-time samples into smoothness metrics. 1%/0.1% lows are the
+// standard "is it actually smooth" measures; a stutter is a frame that takes
+// more than ~2x the median (a visible hitch).
 export function summarizeFrames(frameTimesMs) {
   const frames = (frameTimesMs || []).filter((v) => Number.isFinite(v) && v > 0);
   if (frames.length < 10) {
@@ -190,6 +207,8 @@ export function summarizeFrames(frameTimesMs) {
   const sorted = [...frames].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
   const mean = frames.reduce((a, b) => a + b, 0) / frames.length;
+  // The slowest frames are the worst experience: 99th/99.9th percentile of
+  // frame TIME == 1%/0.1% low FPS.
   const pct = (p) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
   const ms99 = pct(0.99);
   const ms999 = pct(0.999);
@@ -206,6 +225,11 @@ export function summarizeFrames(frameTimesMs) {
   };
 }
 
+// Frame DELIVERY details, not
+// just frame times. PresentMon's CSV also says HOW each frame reached the screen
+// (PresentMode) and — with Reflex markers — the real input-to-photon latency. Composed
+// Flip means the compositor is adding a frame of latency (borderless done wrong);
+// Hardware Independent Flip is the direct path. No booster on the market surfaces this.
 export function parsePresentDetails(text) {
   const lines = String(text || "").split(/\r?\n/).filter((line) => line.trim().length > 0);
   if (lines.length < 2) {
@@ -252,6 +276,9 @@ export function parsePresentDetails(text) {
   };
 }
 
+// Capture a short window of frames for a process. Returns summarized metrics
+// or { available:false } when PresentMon is missing or the capture yields too
+// little data. Never throws.
 export async function captureFrameStats({ processName = null, seconds = 6 } = {}) {
   const exe = await findPresentMon();
   if (!exe) {
@@ -285,6 +312,7 @@ export async function captureFrameStats({ processName = null, seconds = 6 } = {}
     return { available: false, reason: ran ? "no output file" : "capture failed" };
   }
   const stats = summarizeFrames(parseFrameCsv(csv));
+  // Frame-delivery details ride along on every capture (see parsePresentDetails).
   const delivery = parsePresentDetails(csv);
   return { ...stats, delivery: delivery.available ? delivery : null, source: "presentmon", capturedAt: new Date().toISOString() };
 }

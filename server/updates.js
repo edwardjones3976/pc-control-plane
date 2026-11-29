@@ -1,3 +1,7 @@
+// updates.js — update awareness (read-only). Pure parser for `winget upgrade`
+// output so the cockpit can surface available app updates with context. The
+// system NEVER installs anything autonomously or silently; applying updates is a
+// user action (a confirmed handoff to winget / Windows Update).
 
 export function parseWingetUpgrades(text) {
   const lines = String(text || "").split(/\r?\n/);

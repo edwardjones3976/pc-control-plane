@@ -15,6 +15,7 @@ import { localRequestUrl, readJsonBody as readBody } from "./http-boundary.js";
 import {
   applyPriorityAppConfig,
   applyMode,
+  setPowerControl,
   applyPlannedActions,
   armDiagnostics,
   createDryRunPlan,
@@ -87,7 +88,6 @@ const contentTypes = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml; charset=utf-8"
 };
-
 function crashDiagnostic(reason, details = null) {
   try {
     fsSync.mkdirSync(dataDir, { recursive: true });
@@ -97,6 +97,7 @@ function crashDiagnostic(reason, details = null) {
       "utf8"
     );
   } catch {
+    // Never let diagnostic logging be the reason startup fails differently.
   }
 }
 
@@ -110,6 +111,7 @@ async function runtimeLog(message, details = null) {
     });
     await fs.appendFile(path.join(dataDir, "server-runtime.log"), `${line}\n`, "utf8");
   } catch {
+    // Logging must never be the reason the control plane exits.
   }
 }
 
@@ -170,6 +172,9 @@ async function serveStatic(req, res) {
 
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || `${host}:${port}`}`);
+  // Only the active (newest) window may issue commands. Reject mutations from a
+  // superseded window so multiple windows can't interrupt or conflict with each
+  // other. GET/read routes stay open.
   if (req.method === "POST") {
     const sid = req.headers["x-pc-session"] || "";
     if (!isActiveSession(sid)) {
@@ -180,6 +185,7 @@ async function handleApi(req, res) {
       });
       return;
     }
+    // Push a fresh status to all SSE clients after any successful mutation.
     res.on("finish", () => {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         notifyChange();
@@ -205,6 +211,7 @@ async function handleApi(req, res) {
       sendJson(res, 200, await getStatus({ requireFresh: url.searchParams.get("fresh") === "1" }));
       return;
     }
+    // Read-only decision explainers (/api/why, /api/simulate).
     if (req.method === "GET" && url.pathname === "/api/why") {
       sendJson(res, 200, await getWhy());
       return;
@@ -371,6 +378,11 @@ async function handleApi(req, res) {
       return;
     }
 
+    if (req.method === "POST" && url.pathname === "/api/power/control") {
+      const result = await setPowerControl(await readBody(req));
+      sendJson(res, result.ok ? 200 : 409, result);
+      return;
+    }
     if (req.method === "POST" && url.pathname === "/api/mode") {
       const body = await readBody(req);
       sendJson(res, 200, await applyMode(body.modeId, body.dryRun !== false));
@@ -530,6 +542,10 @@ export async function createServer({ ready = () => true, apiHandler = handleApi,
   });
 }
 
+// Acquire the single-instance lock, retrying briefly. A `node --watch` reload
+// hard-terminates the old process, so the lock may momentarily still name the
+// outgoing (now-dead) PID or the port may not be released yet. Retrying makes
+// the reload re-acquire cleanly instead of giving up and leaving nothing running.
 async function acquireLockWithRetry(signal, attempts = 12, delayMs = 300) {
   let result = await acquireSingleInstanceLock();
   for (let i = 0; !result.ok && i < attempts; i++) {
@@ -669,6 +685,7 @@ if (isMain && process.argv.includes("--read-engine-state")) {
         await ensureDataDir();
         const bootState = await readState();
         if (bootState.automations?.crashRecovery !== false) await inspectCrashRecovery();
+        // Recovery must succeed before new automation can compete with it.
         const restored = await restoreOrphanedLatches();
         if (restored.restored) await runtimeLog("competitive-tuning.orphan-restore", restored);
       },
@@ -687,6 +704,7 @@ if (isMain && process.argv.includes("--read-engine-state")) {
         server.closeIdleConnections?.();
       }),
       release: async () => {
+        // HTTP requests and observer tasks have drained, but archiving runs in the background.
         await drainAuditWrites();
         return releaseSingleInstanceLock();
       }

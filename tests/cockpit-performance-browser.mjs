@@ -1,3 +1,4 @@
+// Isolated browser qualification: no real API, stream, speed test or Windows write.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";

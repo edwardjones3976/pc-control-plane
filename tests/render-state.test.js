@@ -61,6 +61,7 @@ test("a rejected read releases the gate and does not discard queued fresh work",
 });
 
 test("actual stream broadcaster drops slow/closed clients without delaying healthy clients", async () => {
+  // Isolate the production function without importing Windows collectors.
   const source = await fs.readFile(new URL("../server/live.js", import.meta.url), "utf8");
   const broadcast = source.slice(source.indexOf("function broadcast("), source.indexOf("async function fastTick("));
   let destroyed = 0, stops = 0;

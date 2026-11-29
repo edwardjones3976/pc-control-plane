@@ -1,11 +1,23 @@
+// Pure thermal hierarchy: normalize CPU/GPU/VRAM/storage readings into one
+// health-first state that autonomy and learning can share.
 
 export const THERMAL_THRESHOLDS = Object.freeze({
+  // Calibrated for the
+  // installed Ryzen 9 5950X (16C/32T, 90 C Tjmax). Warm starts at 80 C so the
+  // resolver preserves headroom, hot at 85 C applies stronger cooling pressure,
+  // and 90 C is critical instead of treating above-Tjmax readings as acceptable.
   cpu: Object.freeze({ label: "CPU", warm: 80, hot: 85, critical: 90 }),
   gpu: Object.freeze({ label: "GPU", warm: 82, hot: 88, critical: 92 }),
   vram: Object.freeze({ label: "VRAM", warm: 88, hot: 96, critical: 102 }),
   storage: Object.freeze({ label: "Storage", warm: 62, hot: 72, critical: 80 })
 });
 
+// During an ACTIVE competitive gaming session the CPU remains graduated and
+// CPU-ONLY (GPU/VRAM/storage retain their normal component-specific lines).
+// Owner-requested 5% software increase: the prior 85/88/90 C curve becomes
+// 89.25/92.4/94.5 C. AMD's 90 C hardware Tjmax is unchanged and may throttle
+// before these software hot/critical labels are reached; this policy does not
+// alter firmware, voltage, fan behavior, or the processor's hardware limits.
 const GAMING_CPU_THERMAL_BASE = Object.freeze({ warm: 85, hot: 88, critical: 90 });
 export const GAMING_CPU_THERMAL_MULTIPLIER = 1.05;
 const raisedGamingCpuThreshold = (value) =>
@@ -17,6 +29,8 @@ export const GAMING_CPU_THERMAL = Object.freeze({
   critical: raisedGamingCpuThreshold(GAMING_CPU_THERMAL_BASE.critical)
 });
 
+// Effective per-component thresholds for a classification pass. Only the CPU is
+// swapped, and only inside an active competitive gaming session.
 function thresholdsForOptions(options = {}) {
   if (options.gamingSession) {
     return { ...THERMAL_THRESHOLDS, cpu: GAMING_CPU_THERMAL };
@@ -113,6 +127,10 @@ function worstComponent(components) {
 }
 
 function componentReadings(telemetry = {}) {
+  // A JS default parameter
+  // only fires for `undefined`, so an explicit `null` telemetry threw here. Thermal
+  // classification sits on the safety path and is called from many places, so it must
+  // degrade to "unavailable" rather than throw. (Found by the QA edge harness.)
   const source = telemetry && typeof telemetry === "object" ? telemetry : {};
   const system = source.system || {};
   const gpu = source.gpu || {};
@@ -281,3 +299,4 @@ export function summarizeThermalReliability(sessions = []) {
     last: thermals.at(-1) || null
   };
 }
+

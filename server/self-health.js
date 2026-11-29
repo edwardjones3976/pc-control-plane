@@ -1,7 +1,16 @@
+// self-health.js — the control plane learns from its OWN internal errors.
+//
+// Pure helpers (no I/O); system.js owns persistence. This is awareness only:
+// it records internal exceptions, collapses them to a stable signature, counts
+// recurrence, and summarizes recurring internal faults so a bug surfaces instead
+// of silently looping in the audit log. It never changes the program's authority
+// and stays bounded (capped signatures, capped sample length).
 
 const MAX_SIGNATURES = 60;
 const SAMPLE_MAX = 200;
 
+// Strip volatile bits (hex, numbers, paths, quotes) so the same fault collapses
+// to one signature regardless of changing details.
 export function normalizeErrorSignature(action, message) {
   const msg = String(message || "")
     .replace(/0x[0-9a-fA-F]+/g, "0x#")
@@ -39,6 +48,7 @@ export function recordSelfError(store, { action, message, at = new Date().toISOS
   } else {
     const keys = Object.keys(next.signatures);
     if (keys.length >= MAX_SIGNATURES) {
+      // Drop the least-recently-seen signature to stay bounded.
       let oldest = keys[0];
       for (const k of keys) {
         if ((next.signatures[k].lastAt || "") < (next.signatures[oldest].lastAt || "")) oldest = k;

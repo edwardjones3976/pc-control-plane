@@ -53,10 +53,12 @@ export function readJsonBody(req) {
       clearTimeout(timer);
       if (error) { chunks.length = 0; reject(error); } else resolve(value);
     };
+    // Bound body receipt time, not the duration of a Windows action.
     const timer = setTimeout(() => finish(refusal(408, "The request was not received in time.")), 10000);
     timer.unref?.();
     req.on("data", (chunk) => {
       if (settled) return;
+      // Drain rejected bytes without retaining them so Windows can receive the error response.
       if (tooLarge) return;
       bytes += chunk.length;
       if (bytes > maxBytes) { tooLarge = true; chunks.length = 0; return; }

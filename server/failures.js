@@ -82,9 +82,16 @@ export const failureProfiles = Object.freeze([
     severity: "critical",
     category: "app-crash",
     phase: "post-crash",
-    source: "signature-catalog",
-    documentedEvidence: [],
+    source: "documented-log",
+    documentedEvidence: [
+      "user crash report: EXCEPTION_ACCESS_VIOLATION in a foreground workload",
+      "documented access-violation crash pattern"
+    ],
     eventMatchers: [
+      // This profile is
+      // intentionally correlation-gated by policy.analyzeEvents. A random helper's
+      // c0000005 is still reported as an app crash, but cannot masquerade as the
+      // active game and trigger an automatic Competitive downshift.
       { analysisSubcategory: "foreground-access-violation" }
     ],
     autoDownshift: true,
@@ -107,8 +114,11 @@ export const failureProfiles = Object.freeze([
     severity: "critical",
     category: "kernel-crash",
     phase: "post-crash",
-    source: "signature-catalog",
-    documentedEvidence: [],
+    source: "documented-log",
+    documentedEvidence: [
+      "windbg_analysis_032226.txt: KMODE_EXCEPTION_NOT_HANDLED (1e), exception code c0000005",
+      "deep_pc_health_audit-20260520-000105.log: WER 1001 and Kernel-Power 41"
+    ],
     eventMatchers: [
       {
         provider: /WER-SystemErrorReporting/i,
@@ -136,8 +146,12 @@ export const failureProfiles = Object.freeze([
     severity: "warning",
     category: "hardware-driver",
     phase: "pre-crash",
-    source: "signature-catalog",
-    documentedEvidence: [],
+    source: "documented-log",
+    documentedEvidence: [
+      "deep_pc_health_audit-20260520-000105.log: nvlddmkm 13/14/153",
+      "Windows Error Reporting LiveKernelEvent 141/117 TDR/watchdog evidence",
+      "nvidia_repair_admin.log"
+    ],
     eventMatchers: [
       { provider: /nvlddmkm/i, id: [13, 14, 153] },
       { provider: /display/i, id: 4101 },
@@ -174,7 +188,7 @@ export const failureProfiles = Object.freeze([
     category: "system-crash",
     phase: "post-crash",
     source: "common",
-    documentedEvidence: [],
+    documentedEvidence: ["deep_pc_health_audit-20260520-000105.log: Kernel-Power 41 and EventLog 6008"],
     eventMatchers: [
       { provider: /Kernel-Power/i, id: 41 },
       { provider: /^EventLog$/i, id: 6008 }
@@ -196,8 +210,11 @@ export const failureProfiles = Object.freeze([
     severity: "warning",
     category: "app-config",
     phase: "pre-crash",
-    source: "signature-catalog",
-    documentedEvidence: [],
+    source: "documented-log",
+    documentedEvidence: [
+      "documented unsupported D3D11 override repair log",
+      "documented foreground workload stability repair log"
+    ],
     eventMatchers: [
       { any: [/unsupported D3D11/i, /DefaultGraphicsRHI/i, /LaunchOptions=-d3d11/i, /\s-d3d11\b/i] }
     ],
@@ -219,8 +236,11 @@ export const failureProfiles = Object.freeze([
     severity: "warning",
     category: "background-interference",
     phase: "pre-crash",
-    source: "signature-catalog",
-    documentedEvidence: [],
+    source: "documented-log",
+    documentedEvidence: [
+      "nvidia_app_download_loop_repair.log",
+      "nvidia_repair_admin.log"
+    ],
     eventMatchers: [
       { all: [/NVIDIA/i, /Overlay|FrameView|Downloader|SelfUpdate|SessionTelemetry/i] }
     ],
@@ -241,8 +261,8 @@ export const failureProfiles = Object.freeze([
     severity: "warning",
     category: "cleanup-failure",
     phase: "pre-crash",
-    source: "signature-catalog",
-    documentedEvidence: [],
+    source: "documented-log",
+    documentedEvidence: ["documented foreground workload stability repair log: graphics cache files in use"],
     eventMatchers: [
       { all: [/DXCache|GLCache|shader|cache/i, /being used by another process|cannot access the file/i] }
     ],
@@ -263,8 +283,11 @@ export const failureProfiles = Object.freeze([
     severity: "warning",
     category: "app-failure",
     phase: "runtime",
-    source: "signature-catalog",
-    documentedEvidence: [],
+    source: "documented-log",
+    documentedEvidence: [
+      "deep_pc_health_audit-20260520-000105.log: NGenuity2Helper unhandled exception",
+      "deep_pc_health_audit-20260520-000105.log: M365Copilot access violation"
+    ],
     eventMatchers: [
       { provider: /\.NET Runtime/i, id: 1026 },
       { provider: /Application Error/i, id: 1000, any: [/0xc0000005|c0000005|unhandled exception/i] }
@@ -287,7 +310,7 @@ export const failureProfiles = Object.freeze([
     category: "hardware-storage",
     phase: "pre-crash",
     source: "common",
-    documentedEvidence: [],
+    documentedEvidence: ["deep_pc_health_audit-20260520-000105.log: disk 51 warning"],
     eventMatchers: [
       { provider: /^disk$/i, id: [7, 11, 51, 153] },
       { provider: /stornvme|storport|ntfs/i, id: [55, 129, 153] }
@@ -310,7 +333,7 @@ export const failureProfiles = Object.freeze([
     category: "service-failure",
     phase: "runtime",
     source: "common",
-    documentedEvidence: [],
+    documentedEvidence: ["deep_pc_health_audit-20260520-000105.log: SCM 7000/7009/7023/7031/7034/7043"],
     eventMatchers: [
       { provider: /Service Control Manager/i, id: [7000, 7009, 7023, 7031, 7034, 7043] }
     ],
@@ -332,7 +355,7 @@ export const failureProfiles = Object.freeze([
     category: "pre-crash-telemetry",
     phase: "pre-crash",
     source: "common",
-    documentedEvidence: [],
+    documentedEvidence: ["common guard: GPU temperature and power-limit pressure"],
     matchTelemetry(telemetry = {}) {
       const matches = [];
       const temp = Number(telemetry.gpu?.temperatureC);
@@ -374,7 +397,7 @@ export const failureProfiles = Object.freeze([
     category: "pre-crash-telemetry",
     phase: "pre-crash",
     source: "common",
-    documentedEvidence: [],
+    documentedEvidence: ["common guard: CPU and memory pressure"],
     matchTelemetry(telemetry = {}) {
       const matches = [];
       const cpu = Number(telemetry.system?.cpuLoadPct);
@@ -415,7 +438,7 @@ export const failureProfiles = Object.freeze([
     category: "windows-noise",
     phase: "runtime",
     source: "common",
-    documentedEvidence: [],
+    documentedEvidence: ["common Windows Event Log noise"],
     eventMatchers: [
       { provider: /DistributedCOM/i, id: 10016 }
     ],

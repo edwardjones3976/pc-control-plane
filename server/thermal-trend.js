@@ -1,3 +1,11 @@
+// thermal-trend.js — predictive cooling + bounded per-host calibration.
+//
+// Pure helpers. The observer keeps a short history of the worst-component
+// temperature; from it we decide whether temperature is RISING toward the
+// warm/hot line fast enough to ease one tier pre-emptively, before the fixed
+// thermal guard fires. Calibration only ever makes the system cool EARLIER on a
+// host that runs hot; it can never relax the fixed warm/hot/
+// critical thresholds.
 
 const MAX_HISTORY = 8;
 
@@ -9,6 +17,7 @@ export function pushThermalSample(history = [], { tempC, at = Date.now() } = {})
   return next.slice(-MAX_HISTORY);
 }
 
+// Degrees per minute across the recent window.
 export function thermalSlopePerMin(history = []) {
   const h = (history || []).filter((s) => Number.isFinite(Number(s?.tempC)));
   if (h.length < 2) return 0;
@@ -27,6 +36,8 @@ export function evaluatePredictiveCooling(history = [], {
   const current = Number(h[h.length - 1].tempC);
   const slope = thermalSlopePerMin(h);
   const projected = current + slope * lookaheadMin;
+  // Ease only if rising fast AND projected near the hot line soon, while still
+  // below hot (the real guard handles hot/critical itself).
   const ease = slope >= slopeThreshold && projected >= (hot - marginC) && current < hot;
   return {
     ease,
@@ -36,6 +47,9 @@ export function evaluatePredictiveCooling(history = [], {
   };
 }
 
+// Bounded calibration: if recent peaks routinely sit near the hot line, return a
+// small extra caution margin so the predictive trigger fires earlier. Capped at
+// 3C; never touches the fixed thresholds.
 export function calibrationMarginC(recentPeaks = [], { hot = 85 } = {}) {
   const peaks = (recentPeaks || []).map(Number).filter(Number.isFinite);
   if (peaks.length < 3) return 0;

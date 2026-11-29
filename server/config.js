@@ -18,9 +18,16 @@ export const dataDir = configuredDataDir ? path.normalize(configuredDataDir) : p
 export const statePath = path.join(dataDir, "state.json");
 export const auditPath = path.join(dataDir, "audit.jsonl");
 export const auditArchiveRoot = process.env.PC_CONTROL_AUDIT_ARCHIVE_DIR ||
-  path.join(dataDir, "audit-archive");
+  (configuredDataDir ? path.join(dataDir, "audit-archive") : path.join("G:\\", "PC-Control-Plane", "audit"));
+// Long-term archive for learned-session history. Defaults to the G: drive (extra
+// storage) and falls back to a local folder at runtime if G: is unavailable, so
+// the app never blocks on the archive. Archive is a historical record for
+// retrieval only; it is NOT fed back as active high-weight learning input.
 export const archiveRoot = process.env.PC_CONTROL_ARCHIVE_DIR ||
-  path.join(dataDir, "learning-archive");
+  (configuredDataDir ? path.join(dataDir, "learning-archive") : path.join("G:\\", "PC-Control-Plane", "archive"));
+// Active per-profile learning window: how many recent sessions actually bias
+// decisions. Larger = more history considered, but kept bounded (10..200) so
+// learning never grows unbounded or develops infinite-weight outliers.
 export const learnedSessionWindow = (() => {
   const n = Math.round(Number(process.env.PC_CONTROL_LEARN_SESSION_WINDOW || 40));
   return Number.isFinite(n) ? Math.max(10, Math.min(200, n)) : 40;
@@ -266,6 +273,8 @@ export const defaultState = Object.freeze({
   pinned: false,
   autonomy: "auto-safe",
   learningInfluence: true,
+  // When Overdrive was armed,
+  // for the owner's 20-minute hold (spec 6). null whenever Overdrive is not active.
   overdriveArmedAt: null,
   lastAppliedAt: null,
   lastAction: null,

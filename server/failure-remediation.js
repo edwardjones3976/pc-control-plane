@@ -124,6 +124,9 @@ export function buildFailureRemediation({
   const liveRoutes = routes.filter((route) => route.recent && route.severity !== "low");
   const evidenceFallback = failureWatchlist.evidenceFallback || null;
   const shouldArmDiagnosticTraps = liveRoutes.length > 0;
+  // Containment-only warnings (an overlay/service/helper hiccup) stay visible and
+  // routed, but do not receive mode authority. Only profiles explicitly marked for
+  // a downshift may pull a high-risk mode back to Balanced.
   const safetyTargetMode = HIGH_RISK_MODES.has(modeId) &&
     liveRoutes.some((route) => route.action === "remediate-and-downshift")
       ? "balanced"

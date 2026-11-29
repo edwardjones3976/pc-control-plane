@@ -1,15 +1,46 @@
+// precedence.js — canonical PRECEDENCE / HIERARCHY / LAYER registry.
+//
+// PURPOSE
+//   A single, additive source of truth for the project's organizing systems:
+//   the master precedence order, every decision gate's rank, the autonomy
+//   levels, and the module layering. It does NOT change runtime behavior — it
+//   names and orders the behavior that already exists, so docs, reviews, tests,
+//   and future code can agree on one structure instead of re-deriving it.
+//
+//   This module is INTENTIONALLY behavior-free: it is imported by docs tooling
+//   and the precedence self-check (tests/precedence-check.mjs), not by the hot
+//   path. The live constants it re-exports are imported from their owning
+//   modules so this registry can never silently drift from the real code.
+//
+// LAYERS (see MODULE_LAYERS): this file is a cross-cutting reference and sits
+//   beside the modules it describes; it has no dependents in the hot path.
+//
+// CONVENTIONS: this header is the documented module-header convention
+//   (see docs/MODULE_MANIFEST.md "Conventions"): one-line title, PURPOSE,
+//   and any cross-cutting notes.
+//
+// Companion docs: docs/ARCHITECTURE.md (macro), docs/PRECEDENCE.md (micro),
+//   docs/MODULE_MANIFEST.md (structural).
 
 import { MODE_BANDS, POWER_LADDER } from "./power-adaptive.js";
 import { THERMAL_THRESHOLDS, GAMING_CPU_THERMAL } from "./thermal-hierarchy.js";
 
+// Re-export the live constants so consumers read the REAL values (never a copy).
 export { MODE_BANDS, POWER_LADDER, THERMAL_THRESHOLDS, GAMING_CPU_THERMAL };
 
+// Tier index names, derived from the live ladder length so they cannot diverge.
 export const TIER_NAMES = Object.freeze(["POWER_SAVER", "ENDURANCE", "BALANCED", "HIGH", "ULTRA"]);
 
+// ---------------------------------------------------------------------------
+// MACRO — the master precedence order. What ultimately wins over what.
+// Lower rank = higher precedence (evaluated/honored first).
+// ---------------------------------------------------------------------------
 export const MASTER_PRECEDENCE = Object.freeze([
   { rank: 0, id: "crash-failure", label: "Crash / failure remediation", note: "Bugcheck signatures and failure-watchlist downshifts. Bypass every discretionary gate." },
   { rank: 1, id: "thermal-critical", label: "Critical thermal", note: "Critical severity floors power now and may switch modes for deeper cooling." },
   { rank: 2, id: "thermal-hot-strained", label: "Hot thermal / Strained health", note: "Settles at the mode home base; blocks upward escalation." },
+  // The Competitive software curve is owner-raised by 5%; the 5950X's separate
+  // 90 C hardware Tjmax remains unchanged underneath it.
   { rank: 3, id: "gaming-supremacy", label: "Gaming supremacy hold", note: "Active competitive session: no discretionary mode switch; ordinary heat handled in-band; owner-raised 94.5 C software critical line with the CPU's 90 C hardware Tjmax unchanged." },
   { rank: 4, id: "band-first", label: "Band-first ordering", note: "Use the in-mode power band before switching modes (cooling defers down; recovery env-gated)." },
   { rank: 5, id: "manual-hold", label: "Manual-transition hold", note: "A recent manual mode choice pauses discretionary auto-switches until it expires." },
@@ -19,7 +50,13 @@ export const MASTER_PRECEDENCE = Object.freeze([
   { rank: 9, id: "comfort-idle", label: "Comfort / idle / guardrail cap", note: "Extended-idle sleep, idle-return restore, and the learned-guardrail power cap (caps power, not entry)." }
 ]);
 
+// ---------------------------------------------------------------------------
+// MICRO — the individual decision gates, in execution order, by subsystem.
+// Each entry: { step, id, where (file:line), effect }.
+// ---------------------------------------------------------------------------
 
+// safeAutoTarget(policy, currentModeId, automations) — server/system.js:~3858.
+// Returns the FIRST matching target; later steps only run if earlier miss.
 export const SAFETY_TARGET_PRECEDENCE = Object.freeze([
   { step: 1, id: "crashRecovery.nextMode", where: "system.js:~3861", effect: "Return crash-recovery mode; overrides everything incl. Overdrive." },
   { step: 2, id: "thermal.critical", where: "system.js:~3865", effect: "Critical thermal -> conservative." },
@@ -28,9 +65,14 @@ export const SAFETY_TARGET_PRECEDENCE = Object.freeze([
   { step: 5, id: "thermal.conservative-cooldown", where: "system.js:~3885", effect: "Foreground high mode -> balanced; else -> conservative." },
   { step: 6, id: "health.Strained", where: "system.js:~3893", effect: "Strained -> balanced from a high mode, else null." },
   { step: 7, id: "overdrive.user-only", where: "system.js:~3905", effect: "Never auto-switch away from Overdrive for workload reasons." },
+  // step 8 now carries mode
+  // stickiness (rule 7c): the workload target is held to null when it would only drift the
+  // current mode down to a REST mode (Balanced/Conservative) it already covers.
   { step: 8, id: "workload.suggestedMode", where: "system.js:~3911", effect: "The classified workload target (conservative..agentic), then mode STICKINESS (rule 7c, modeStaySuppressesSwitch): stay in the current mode (return null) when the target is only a drift down to a REST mode whose ceiling it already covers. Climbing to a higher ceiling, moving between distinct active workloads, and extended-idle sleep still switch; safety targets returned in steps 1-6 bypass this." }
 ]);
 
+// Observer auto-apply gate chain — server/system.js:~5307-5528 (auto-safe).
+// Any gate that sets target=null aborts the switch this tick.
 export const OBSERVER_GATE_CHAIN = Object.freeze([
   { step: 1, id: "safeAutoTarget", where: "system.js:~5308", effect: "Produce the candidate target (safety or workload)." },
   { step: 2, id: "idle-return", where: "system.js:~5311", effect: "Input resumed from idle-conservative -> restore prior mode (unless safety target)." },
@@ -43,11 +85,15 @@ export const OBSERVER_GATE_CHAIN = Object.freeze([
   { step: 9, id: "applyMode", where: "system.js:~5528", effect: "All gates passed -> applyMode(target, source: observer)." }
 ]);
 
+// computeAdaptiveTarget(...) guard order — server/power-adaptive.js:~240-379.
+// Each step may overwrite the working tier; later guards dominate earlier ones.
 export const RESOLVER_GUARD_ORDER = Object.freeze([
   { step: 1, id: "load-bump", where: "power-adaptive.js:~248", effect: "Demand climbs the tier from loadFloor toward ceiling (moderate/high/very-high)." },
   { step: 2, id: "learning-bias", where: "power-adaptive.js:~273", effect: "+/-1 tier from per-mode history; hot/warm-prone cancels upward bias." },
   { step: 3, id: "competitive-profile", where: "power-adaptive.js:~230 (gaming-profile.js)", effect: "Active competitive session: a strong SUGGESTION (not a pin) — bias the climb up toward Ultra (05) during play, lean down toward Endurance (02) on a sustained lull (low GPU AND low CPU). Learner + demand still free to settle on any band tier, incl. the balanced 03." },
   { step: 4, id: "overdrive-downshift", where: "power-adaptive.js:~320", effect: "Overdrive under any thermal/crash/strain -> Balanced." },
+  // critical + hot are now
+  // learner-modulated soft suggestions; only the hardware throttle is a hard backstop.
   { step: 5, id: "critical-thermal", where: "power-adaptive.js:~288", effect: "Critical thermal is a learner-modulated STRONG SUGGESTION, not a hard floor: a heavy downward bias that a clean profile blends to ~03, a default profile to the band floor (02), a heat-prone one hardest. Only the hardware throttle (and the observer's separate mode safety target) is a firm backstop." },
   { step: 6, id: "hot-crash-strained", where: "power-adaptive.js:~297", effect: "Crucial-but-not-critical HOT is a graduated, LEARNER-MODULATED downward SUGGESTION, not a fixed step: a clean profile eases ~1 tier, default ~2, heat-prone ~3, so the same 'hot' lands on 04/03/02 by context. Crash/Strained -> restFloor. No thermal line is a hard pin; only the hardware throttle is." },
   { step: 7, id: "hold-below-ceiling", where: "power-adaptive.js:~349", effect: "Warm or near GPU power limit -> one tier below ceiling." },
@@ -58,6 +104,7 @@ export const RESOLVER_GUARD_ORDER = Object.freeze([
   { step: 12, id: "final-clamp", where: "power-adaptive.js:~379", effect: "Clamp to [0, ladder length-1]." }
 ]);
 
+// Thermal severity precedence (worst component wins; ties resolve cpu>gpu>vram>storage).
 export const THERMAL_SEVERITY_PRECEDENCE = Object.freeze([
   { rank: 0, severity: "critical", action: "conservative-cooldown", effect: "Floor immediately; may switch modes." },
   { rank: 1, severity: "hot", action: "floor", effect: "Settle at the mode home base." },
@@ -66,6 +113,7 @@ export const THERMAL_SEVERITY_PRECEDENCE = Object.freeze([
 ]);
 export const THERMAL_TIE_BREAK = Object.freeze(["cpu", "gpu", "vram", "storage"]);
 
+// Workload classification order — classifyPriority, server/policy.js:~85.
 export const WORKLOAD_PRIORITY = Object.freeze([
   { step: 1, id: "extended-idle", effect: "Away/idle power posture." },
   { step: 2, id: "heavy-foreground", effect: "IDENTIFIED game (game-identity.js: install provenance, Windows Game Bar, anti-cheat, measured 3D work) vs heavy compute (Performance). A confirmed game carries the COMPETITIVE PRIOR — the learner tunes WHEN Competitive engages, never whether a game warrants it; demotion needs a materially higher bar than agreement." },
@@ -75,6 +123,7 @@ export const WORKLOAD_PRIORITY = Object.freeze([
   { step: 6, id: "baseline", effect: "Idle desktop -> Balanced baseline." }
 ]);
 
+// ML execution gate chain — Level 5 constrained execution (see AUTONOMY_LEVELS).
 export const ML_EXECUTION_GATE_CHAIN = Object.freeze([
   { step: 1, id: "evidence-threshold", where: "ml-action-registry.js (buildMlExecutionGate)", effect: "Require a verified helped/stable ledger outcome or a prevention candidate." },
   { step: 2, id: "safe-action-registry", where: "ml-action-registry.js (ML_SAFE_ACTION_REGISTRY)", effect: "Action must be whitelisted AND executable:true." },
@@ -85,6 +134,9 @@ export const ML_EXECUTION_GATE_CHAIN = Object.freeze([
   { step: 7, id: "deterministic-floor", where: "system.js (if !delegated)", effect: "If anything blocks, the deterministic safety handler runs unconditionally." }
 ]);
 
+// ---------------------------------------------------------------------------
+// AUTONOMY LEVELS — the learning/ML maturity ladder (see LEARNING_SAFETY_RULES).
+// ---------------------------------------------------------------------------
 export const AUTONOMY_LEVELS = Object.freeze([
   { level: 2, id: "baseline-learner", status: "implemented", note: "Rolling session scores, guardrails, efficacy, app reputation. Advisory inputs only." },
   { level: 3, id: "governor-ranking", status: "implemented", note: "Governor ranks safe actions from evidence; still shadow/observe." },
@@ -93,12 +145,19 @@ export const AUTONOMY_LEVELS = Object.freeze([
   { level: 6, id: "prohibited", status: "out-of-scope", note: "Process control, driver/BIOS/voltage/firmware automation, self-promoting policies without a deterministic gate." }
 ]);
 
+// ---------------------------------------------------------------------------
+// STRUCTURAL — module layering (L0 closest to the OS/entry, L8 frontend).
+// system.js (L7) is the deliberate wide-fan-in orchestrator.
+// ---------------------------------------------------------------------------
 export const MODULE_LAYERS = Object.freeze({
   L0_entry_config: ["index.js", "config.js", "engine-lifecycle.js", "http-boundary.js"],
   L1_telemetry_capture: ["live.js", "presentmon.js", "updates.js", "hardware-profile.js"],
   L2_classification_policy: [
     "thermal-hierarchy.js", "thermal-trend.js", "failures.js", "failure-prevention.js",
     "failure-proactive-prevention.js", "failure-remediation.js", "policy.js", "invariants.js",
+    // game-identity.js answers "is this process a game?" from evidence (install
+    // provenance, Windows' Game Bar registry, anti-cheat runtimes, measured 3D work)
+    // instead of the old fullscreen+GPU guess. Pure: no I/O, no clock, no state.
     "game-identity.js"
   ],
   L3_power_resolution: ["adapters.js", "power-adaptive.js", "gaming-profile.js", "planner.js"],
@@ -106,8 +165,19 @@ export const MODULE_LAYERS = Object.freeze({
   L5_autonomy_ml: ["ml-governor.js", "ml-decision-ledger.js", "ml-executor.js", "ml-optimizer.js", "ml-action-registry.js"],
   L6_persistence_audit_sessions: [
     "ledger.js", "lock.js", "snapshots.js", "audit-archive.js", "audit-export.js",
+    // explain.js is the read-only "Why" presenter + what-if simulator: it turns
+    // decisions already made by L2/L3 into plain English and runs the same pure
+    // resolvers over hypothetical telemetry. It decides nothing and mutates nothing.
     "explain.js",
+    // game-library.js owns the on-disk game index (Steam/Epic/EA/Xbox + Windows'
+    // GameConfigStore), the owner's permanent verdicts, and per-title learning under
+    // the COMPETITIVE PRIOR. Self-contained: it runs its own PowerShell rather than
+    // importing the L7 orchestrator, so it adds no new upward dependency cycle.
     "game-library.js",
+    // competitive-tuning.js owns the SESSION-SCOPED latency latches (GPU clock latch,
+    // 0.5ms timer, NIC de-moderation, network quiet hours, focus watcher) plus the
+    // DPC health sampler and eco-cage. Self-contained actuator with persisted revert
+    // state; restoreOrphanedLatches() runs at boot so no latch outlives its session.
     "competitive-tuning.js",
     "sessions.js", "context-sessions.js", "diagnostic-traps.js", "convergence.js", "offenders.js"
   ],
@@ -115,12 +185,17 @@ export const MODULE_LAYERS = Object.freeze({
   L8_frontend: ["public/app.js", "public/index.html", "public/styles.css"]
 });
 
+// Known intentional upward cycles (orchestrator hub pattern). Documented, not a bug.
 export const KNOWN_DEPENDENCY_CYCLES = Object.freeze([
   { a: "convergence.js", b: "system.js", reason: "convergence imports appendAudit/setPowerPlanByName; system imports convergeInvariants." },
   { a: "offenders.js", b: "system.js", reason: "offenders imports appendAudit/runPowerShell/readJson/writeJson; system imports handleOffenders." }
 ]);
 
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
+// Which layer a module belongs to (e.g. "policy.js" -> "L2_classification_policy").
 export function layerOf(moduleName) {
   for (const [layer, members] of Object.entries(MODULE_LAYERS)) {
     if (members.includes(moduleName)) return layer;
@@ -128,11 +203,13 @@ export function layerOf(moduleName) {
   return null;
 }
 
+// Precedence rank of a master-precedence id (lower = higher precedence).
 export function precedenceRank(id) {
   const hit = MASTER_PRECEDENCE.find((p) => p.id === id);
   return hit ? hit.rank : null;
 }
 
+// Does concern A outrank concern B? (both are MASTER_PRECEDENCE ids)
 export function outranks(idA, idB) {
   const a = precedenceRank(idA);
   const b = precedenceRank(idB);
@@ -140,15 +217,18 @@ export function outranks(idA, idB) {
   return a < b;
 }
 
+// Tier name for a ladder index (0..4), validated against the live ladder.
 export function tierName(index) {
   if (!Number.isInteger(index) || index < 0 || index >= POWER_LADDER.length) return null;
   return TIER_NAMES[index] ?? null;
 }
 
+// The canonical band for a mode, straight from the live MODE_BANDS.
 export function bandOf(modeId) {
   return MODE_BANDS[modeId] || null;
 }
 
+// Flat list of every module named in MODULE_LAYERS (for inventory checks).
 export function allLayeredModules() {
   return Object.values(MODULE_LAYERS).flat();
 }

@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { createComfortController } from "./desktop-comfort.js";
 export { desktopComfortPreset } from "./desktop-comfort.js";
 import {
@@ -53,6 +54,9 @@ import {
   scanGameLibrary,
   titleThermalBias
 } from "./game-library.js";
+// Competitive session latches
+// (owner work order): GPU clock latch, 0.5ms timer latch, NIC de-moderation, network
+// quiet hours, MMCSS/IRQ audits, focus-steal watcher, DPC health, eco-cage.
 import {
   applyEcoCage,
   applyIrqShepherd,
@@ -103,12 +107,14 @@ import {
   summarizeIncidentLearning
 } from "./incident-learning.js";
 import { summarizeExternalPerformanceKnowledge } from "./external-performance-knowledge.js";
+// Read-only host identity and
+// drift checks are status context only; they never feed an actuator or policy gate.
 import { summarizeHardwareProfile } from "./hardware-profile.js";
 import { pushThermalSample, evaluatePredictiveCooling, calibrationMarginC } from "./thermal-trend.js";
 import { THERMAL_THRESHOLDS } from "./thermal-hierarchy.js";
 import { parseWingetUpgrades, summarizeUpdates } from "./updates.js";
 import { createLearningStore } from "./learning.js";
-import { POWER_LADDER, MODE_BANDS, resolveAdaptivePlanStateless, getLastResolvedPlan, isCompetitiveGamingSession } from "./power-adaptive.js";
+import { POWER_LADDER, MODE_BANDS, resolveAdaptivePlanStateless, getLastResolvedPlan, isCompetitiveGamingSession, normalizePowerControl, editPowerControl, __resetAdaptiveState } from "./power-adaptive.js";
 import { buildArchitectureSnapshot } from "./precedence.js";
 import { handleOffenders, resumeAllSuspended } from "./offenders.js";
 import { captureFrameStats, presentMonStatus } from "./presentmon.js";
@@ -135,18 +141,37 @@ import {
 
 const MAX_BUFFER = 1024 * 1024 * 8;
 const TELEMETRY_TIMEOUT_MS = Number(process.env.PC_CONTROL_TELEMETRY_TIMEOUT_MS || 45000);
+// A manual mode change holds off autonomous switching for 1 minute; after it
+// expires the autonomous system resumes control until the next manual transition.
 const MANUAL_TRANSITION_HOLD_MS = Number(process.env.PC_CONTROL_MANUAL_TRANSITION_HOLD_MS || 60 * 1000);
 const AUDIT_COALESCE_WINDOW_MS = Number(process.env.PC_CONTROL_AUDIT_COALESCE_WINDOW_MS || 10 * 60 * 1000);
+// Non-safety mode switches must be stable before they apply. Safety downshifts
+// bypass this governor; the mode cooldown below still provides the anti-flap
+// floor after a switch.
+// Conservative responsiveness
+// tuning: shortened the non-safety mode-switch stability dwell 45s -> 30s so the system
+// commits a confirmed, stable mode change sooner. The 2-confirmation requirement and the
+// post-switch cooldown anti-flap floor are unchanged, and safety downshifts still bypass.
 const MODE_SWITCH_STABILITY_DWELL_MS = Number(process.env.PC_CONTROL_MODE_SWITCH_STABILITY_DWELL_MS || 30 * 1000);
 const MODE_SWITCH_STABILITY_CONFIRMATIONS = Math.max(1, Number(process.env.PC_CONTROL_MODE_SWITCH_STABILITY_CONFIRMATIONS || 2));
 const REST_MODE_RETURN_DWELL_MS = Number(process.env.PC_CONTROL_REST_MODE_RETURN_DWELL_MS || 2 * 60 * 1000);
 const REST_MODE_RETURN_CONFIRMATIONS = Math.max(2, Number(process.env.PC_CONTROL_REST_MODE_RETURN_CONFIRMATIONS || 3));
 const PLAN_APPLY_MAX_AGE_MS = Number(process.env.PC_CONTROL_PLAN_APPLY_MAX_AGE_MS || 5 * 60 * 1000);
 const EXTENDED_IDLE_MS = Number(process.env.PC_CONTROL_EXTENDED_IDLE_MS || 60 * 60 * 1000);
+// Owner spec 6: Overdrive is
 export const OVERDRIVE_LOCK_MS = Number(process.env.PC_CONTROL_OVERDRIVE_LOCK_MS || 20 * 60 * 1000);
+// Change sources that may ALWAYS leave Overdrive, lock or not. These are the deterministic
+// safety paths: crash/failure recovery, thermal emergencies, Strained health, and the
+// user's own panic restore. A lock must never be able to hold the machine in a hot state.
 const OVERDRIVE_LOCK_SAFETY_SOURCES = new Set([
   "safety", "crash", "thermal", "failure", "panic", "restore", "recovery", "observer-safety"
 ]);
+// The AUTONOMOUS actors the hold
+// applies to. Overdrive is user-only in both directions, so only these are held back from
+// switching away from it; an explicit human action is never refused. Kept as an exact
+// allow-list of agents (rather than "everything that isn't the user") so a new autonomous
+// caller is held by default only if it is registered here — and safeAutoTarget independently
+// refuses to leave Overdrive for workload reasons regardless.
 const OVERDRIVE_AGENT_SOURCES = new Set([
   "observer", "auto", "autonomous", "governor", "ml", "ml-executor", "ml-governor", "convergence", "self-heal"
 ]);
@@ -345,12 +370,12 @@ export function buildInactivityStatus({ telemetry = {}, observer = {}, nowMs = D
     overdriveRestoreBlocked: Boolean(observer.idleReturnOverdriveBlocked),
     summary: input.available
       ? active
-        ? `Active for ${Math.round(input.idleMinutes)} min -> Conservative`
+        ? `Idle for ${Math.round(input.idleMinutes)} min; normal power remains available`
         : `Watching (${Math.round(input.idleMinutes)} min idle)`
       : "Input idle telemetry unavailable",
     detail: input.available
       ? active
-        ? `No keyboard/mouse input since ${input.lastInputAt}; Conservative idle cooling is eligible.`
+        ? "Inactivity does not select Conservative or emergency power saving."
         : `Extended inactivity starts after ${Math.round(input.thresholdMs / 60_000)} minutes without keyboard/mouse input.`
       : input.error
   };
@@ -597,6 +622,8 @@ export async function writeJson(filePath, value) {
   await fs.writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 
+// Automation is full-time. The old cockpit controls are no longer rendered, so
+// saved state is normalized to the always-on posture at every read/write.
 export const defaultAutomations = Object.freeze({
   thermalProtection: true,
   crashRecovery: true,
@@ -610,6 +637,7 @@ export const defaultAutomations = Object.freeze({
   memoryRelief: true,
   cpuRelief: true,
   gpuRelief: true,
+  // Level 5 autonomous executor: the governor actively owns and records its safe
   mlExecution: true,
   offenderHandling: "observe-only",
   cooldownSeconds: 20,
@@ -658,6 +686,9 @@ export function normalizeAutomations(saved = {}) {
     ...defaultAutomations,
     ...(Number.isFinite(cooldown) && cooldown >= 10 && cooldown <= 3600 ? { cooldownSeconds: cooldown } : {}),
     ...fullTimeAutomationLocks,
+    // mlExecution is the one operator-toggleable automation: the autonomous
+    // executor kill switch. A saved boolean overrides the default-on posture so
+    // the executor can be disabled without touching the always-on safety guards.
     ...(typeof saved.mlExecution === "boolean" ? { mlExecution: saved.mlExecution } : {})
   };
 }
@@ -667,6 +698,7 @@ export function normalizeRuntimeState(saved = {}) {
     ...defaultState,
     ...saved,
     learningInfluence: saved.learningInfluence !== false,
+    powerControl: normalizePowerControl(saved.powerControl),
     pinned: false,
     autonomy: "auto-safe",
     automations: normalizeAutomations(saved.automations || {})
@@ -674,11 +706,44 @@ export function normalizeRuntimeState(saved = {}) {
 }
 
 export async function readState() {
-  const saved = await readJson(statePath, {});
-  return normalizeRuntimeState(saved);
+  try {
+    const saved = JSON.parse(await fs.readFile(statePath, "utf8"));
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("Invalid control state.");
+    return normalizeRuntimeState(saved);
+  } catch (error) {
+    if (error.code === "ENOENT") return normalizeRuntimeState({});
+    // Corrupt or inaccessible preferences must not silently erase a user's lock.
+    throw new Error("PC control settings could not be read; automatic changes are paused.", { cause: error });
+  }
 }
 
-export async function setAutomationSetting(key, value) {
+let modeControlQueue = Promise.resolve();
+export function serializeModeControl(work) {
+  const pending = modeControlQueue.then(work, work);
+  modeControlQueue = pending.catch(() => {});
+  return pending;
+}
+
+export function setPowerControl(change) {
+  return serializeModeControl(async () => {
+    const state = await readState();
+    let powerControl;
+    try { powerControl = editPowerControl(state.powerControl, change, state.modeId); }
+    catch (error) { return { ok: false, message: error.message }; }
+    await writeState({ ...state, powerControl });
+    __resetAdaptiveState();
+    const message = "Selection saved; waiting for Windows readback. Emergency protection remains active.";
+    await appendAudit({ level: "action", action: "power.control", message,
+      details: { modeId: state.modeId, powerControl } });
+    return { ok: true, message, powerControl, pending: true };
+  });
+}
+
+export function setAutomationSetting(key, value) {
+  return serializeModeControl(() => setAutomationSettingSerialized(key, value));
+}
+
+async function setAutomationSettingSerialized(key, value) {
   const validator = automationValidators[key];
   if (!validator) {
     return { ok: false, message: `Unknown automation setting: ${key}` };
@@ -715,7 +780,11 @@ export async function setAutomationSetting(key, value) {
   return { ok: true, state: next, message: `Automation ${key} set to ${normalized}.` };
 }
 
-export async function setLearningInfluence(value) {
+export function setLearningInfluence(value) {
+  return serializeModeControl(() => setLearningInfluenceSerialized(value));
+}
+
+async function setLearningInfluenceSerialized(value) {
   const enabled = value !== false;
   const state = await readState();
   const next = await writeState({
@@ -738,7 +807,18 @@ export async function setLearningInfluence(value) {
 
 export async function writeState(nextState) {
   const merged = normalizeRuntimeState(nextState);
-  await writeJson(statePath, merged);
+  await ensureDataDir();
+  const temporary = `${statePath}.${randomUUID()}.tmp`;
+  try {
+    const file = await fs.open(temporary, "wx");
+    try {
+      await file.writeFile(`${JSON.stringify(merged, null, 2)}\n`, "utf8");
+      await file.sync();
+    } finally { await file.close(); }
+    await fs.rename(temporary, statePath);
+  } finally {
+    await fs.unlink(temporary).catch(error => { if (error.code !== "ENOENT") throw error; });
+  }
   return merged;
 }
 
@@ -746,6 +826,9 @@ export function getObserverState() {
   return { ...observerState };
 }
 
+// Long-term learning archive on extra storage (G: by default), with a local
+// fallback so the app never blocks on the archive drive. Archive is a historical
+// record for retrieval only; the ACTIVE learning window stays bounded.
 const LEARNING_ARCHIVE_FILE = "learning-sessions.jsonl";
 let archiveFallbackNotified = false;
 function archiveDirs() {
@@ -795,6 +878,7 @@ async function readLearningArchive({ profileId = null, limit = 200 } = {}) {
 }
 const learningArchive = { append: appendLearningArchive, readRecent: readLearningArchive };
 
+// Learning store wires in via dependency injection to avoid import cycles.
 const learningStore = createLearningStore({ readJson, writeJson, appendAudit, archive: learningArchive });
 export const getLearningSummary = () => learningStore.summary();
 export const getLearningHistory = (options = {}) => learningStore.readArchivedHistory(options);
@@ -1062,6 +1146,7 @@ export async function appendAudit(entry) {
   }
   await appendAuditRecords(records);
   maybeArchiveOldAuditRecords().catch(() => {
+    // Audit writes are primary; archive maintenance must not interrupt them.
   });
   return records.at(-1) || null;
 }
@@ -1075,6 +1160,7 @@ export async function readAudit(options = {}) {
   }
 }
 
+// PERFORMANCE FIX (found by
 export const STATUS_AUDIT_LIMIT = Number(process.env.PC_CONTROL_STATUS_AUDIT_LIMIT || 400);
 const STATUS_AUDIT_DETAIL_CHARS = Number(process.env.PC_CONTROL_STATUS_AUDIT_DETAIL_CHARS || 600);
 
@@ -1092,6 +1178,7 @@ export function compactAuditForStatus(entries = [], {
     try {
       serialized = JSON.stringify(entry.details);
     } catch {
+      // Unserializable details (cycles) must never break the status payload.
       return { ...entry, details: null, detailsTruncated: true };
     }
     if (!serialized || serialized.length <= detailChars) {
@@ -1131,6 +1218,12 @@ async function appendContextSessionAudit(entry) {
   return appendAudit(entry);
 }
 
+// Conservative, non-destructive RAM release. Trims process working sets
+// (EmptyWorkingSet) so the OS can reclaim idle physical pages. It never
+// suspends, kills, or deprioritizes a process, and skips protected/agentic
+// tooling, the shell, this control plane, and core system processes. It cannot
+// reclaim memory that a process has committed/leaked (that needs the process to
+// be restarted), so freed amounts are honest, not guaranteed.
 export async function releaseMemory({ dryRun = false, minWorkingMB = 100 } = {}) {
   const correlationId = createCorrelationId("memrelease");
   const minMB = Math.max(0, Math.min(4096, Number(minWorkingMB) || 0));
@@ -1195,6 +1288,11 @@ export async function releaseMemory({ dryRun = false, minWorkingMB = 100 } = {})
   return { ok: true, dryRun, correlationId, summary, message: summary, ...report };
 }
 
+// Soft, reversible CPU relief. Briefly caps the processor maximum performance
+// state (PROCTHROTTLEMAX) on the active scheme, then restores it. It never
+// suspends, kills, or deprioritizes a process — every process keeps running at a
+// lower peak clock for the pulse. Fully reversible (the original cap is captured
+// and restored by the script itself).
 let cpuPulseRunning = false;
 
 export async function relieveCpu(options = {}) {
@@ -1322,6 +1420,7 @@ export async function runNetworkDiagnosis({ dryRun = false, autonomous = false }
     }
   });
 
+  // DPC/ISR health rides on
   let dpcHealth = null;
   try {
     dpcHealth = await sampleDpcHealth();
@@ -1425,6 +1524,7 @@ export async function relieveGpu({ dryRun = false, autonomous = false } = {}) {
   };
 }
 
+// --- Relief learning store (effectiveness + backoff for autonomous relief) ---
 const reliefLearningPath = path.join(dataDir, "relief-learning.json");
 const incidentLearningPath = path.join(dataDir, "incident-learning.json");
 
@@ -1450,6 +1550,7 @@ async function writeIncidentLearningStore(store) {
   await writeJson(incidentLearningPath, normalizeIncidentLearningStore(store));
 }
 
+// --- Self-health: the control plane learns from its OWN internal errors ---
 const selfHealthPath = path.join(dataDir, "self-health.json");
 const selfTreatmentPath = path.join(dataDir, "self-treatment.json");
 const SELF_ERROR_AUDIT_WINDOW_MS = 5 * 60 * 1000;
@@ -1477,6 +1578,7 @@ export async function getSelfTreatment() {
   return summarizeSelfTreatment(await readSelfTreatment(), selfHealth);
 }
 
+// --- Action-efficacy ledger: did an autonomous action actually help? ---
 const efficacyPath = path.join(dataDir, "efficacy.json");
 const MODE_EFFICACY_WINDOW_MS = 45 * 1000;
 async function readEfficacy() {
@@ -1490,6 +1592,7 @@ export async function getEfficacy() {
   return summarizeEfficacy(await readEfficacy());
 }
 
+// --- ML governor decision ledger: recommendation -> verify -> prevent ---
 const mlDecisionLedgerPath = path.join(dataDir, "ml-decisions.json");
 async function readMlDecisionLedger() {
   return normalizeGovernorDecisionStore(await readJson(mlDecisionLedgerPath, {}));
@@ -1499,6 +1602,7 @@ async function writeMlDecisionLedger(store) {
   await writeJson(mlDecisionLedgerPath, normalizeGovernorDecisionStore(store));
 }
 
+// --- Update awareness (read-only): surface available app updates. Never installs. ---
 let updatesCache = { at: 0, value: null };
 const UPDATES_TTL_MS = 60 * 60 * 1000;
 export async function getUpdates({ force = false } = {}) {
@@ -1524,6 +1628,9 @@ export async function getUpdates({ force = false } = {}) {
   updatesCache = { at: Date.now(), value };
   return value;
 }
+// Record the outcome of a pending mode switch once enough time has passed to
+// judge whether health improved. Suppress-only learning: this never blocks a
+// future switch (those answer real conditions); it surfaces what doesn't help.
 async function recordPendingModeEfficacy(currentHealthState) {
   const pending = observerState.pendingModeEfficacy;
   if (!pending) return;
@@ -1565,6 +1672,7 @@ async function recordPendingGpuReliefOutcome(telemetry, policy) {
       details: { before: pending, after, metric }
     });
   } catch {
+    // Learning should never break the observer loop.
   }
 }
 
@@ -1648,6 +1756,7 @@ async function advanceMlGovernorDecisionLoop({ governor, state, telemetry, polic
 }
 
 async function maybeExecuteMlGovernorSafeHandler({ gate, state, telemetry, policy, learning, handler }) {
+  // Executor kill switch: when the autonomous executor is disabled (the
   if (state?.automations?.mlExecution === false) {
     return false;
   }
@@ -1683,6 +1792,8 @@ async function maybeExecuteMlGovernorSafeHandler({ gate, state, telemetry, polic
   return false;
 }
 
+// Root-cause attribution: which process is behind memory/CPU pressure. Advisory
+// only — protected/agentic tooling is flagged and never proposed for stopping.
 export async function getAttribution() {
   const telemetry = await captureTelemetry({ maxAgeMs: 5000 });
   const result = attributeResourcePressure({
@@ -1692,6 +1803,8 @@ export async function getAttribution() {
   return { ok: true, capturedAt: telemetry?.capturedAt || null, ...result };
 }
 
+// Record an internal error (and audit it, rate-limited so a recurring fault does
+// not spam the log). The self-health count still increments on every occurrence.
 async function noteSelfError(action, message) {
   const msg = String(message || "");
   let recorded = null;
@@ -1700,6 +1813,7 @@ async function noteSelfError(action, message) {
     await writeSelfHealth(res.store);
     recorded = res;
   } catch {
+    // never let self-health bookkeeping throw inside an error handler
   }
   const signature = recorded?.signature || `${action}|${msg}`;
   const now = Date.now();
@@ -1744,6 +1858,8 @@ async function executeSelfTreatmentCure(cureId) {
     telemetryCache.at = 0;
     networkCache.at = 0;
     captureTelemetry({ force: true, skipNetwork: true, maxAgeMs: 0 }).catch(() => {
+      // The next self-health pass records capture faults normally; this fire-and-forget
+      // refresh must not throw back into the observer.
     });
     return { ok: true, message: "Expired cached telemetry and started a fresh light capture." };
   }
@@ -2212,6 +2328,9 @@ function detectDrift({ state, telemetry, plan = null, desiredPowerPlan = null })
   const mode = getMode(state?.modeId);
   const activePowerPlan = currentPowerPlanName(telemetry);
   const drift = [];
+  // When no explicit plan is supplied, the expected plan is the adaptive target
+  // (if resolved) rather than the static per-mode constant, so legitimate
+  // load/thermal escalation is not mis-reported as drift.
   const expectedPower = plan ? plan.currentState?.powerPlan : (desiredPowerPlan || mode.powerPlanName);
   if (expectedPower && activePowerPlan && activePowerPlan !== expectedPower) {
     const expectedTier = POWER_LADDER.indexOf(expectedPower);
@@ -2606,12 +2725,17 @@ export async function setPowerPlanByName(planName, dryRun = true) {
     };
   }
   const result = await runFile("powercfg.exe", ["/setactive", plan.guid], { timeoutMs: 15000 });
+  const readback = result.ok
+    ? await runFile("powercfg.exe", ["/getactivescheme"], { timeoutMs: 15000 })
+    : null;
+  const confirmed = Boolean(readback?.ok && String(readback.stdout).toLowerCase().includes(plan.guid.toLowerCase()));
   return {
-    ok: result.ok,
+    ok: confirmed,
     dryRun,
-    message: result.ok ? `Switched active power plan to ${plan.name}.` : `Failed to switch to ${plan.name}.`,
+    message: confirmed ? `Windows confirmed ${plan.name}.` : `Windows did not confirm ${plan.name}; check the current plan before retrying.`,
     plan,
-    result
+    result,
+    readback
   };
 }
 
@@ -2765,19 +2889,40 @@ function sanitizeTelemetryIdentity(telemetry) {
   return sanitized;
 }
 
+// Full telemetry capture is one large PowerShell spawn (~1-3s). Callers share a
+// short TTL cache so concurrent consumers (observer, /api/status, SSE status
+// pushes, policy evaluation after actions) reuse one capture instead of each
+// spawning PowerShell. Pass { force: true } when staleness is unacceptable.
+// Read-only status surfaces may pass { allowStaleSeed: true } so the UI can
+// paint from the last persisted snapshot while a fresh capture is in flight.
 const telemetryCache = { value: null, at: 0, pending: null, lastPersistAt: 0 };
+// Heavy full capture (process list / events / GPU / power) stays on a CPU-safe
+// cadence; responsiveness comes from the cheap live overlay (CPU/RAM each observer
+// tick) + the in-process fast SSE tier (~1.5s), not from running this often.
 const TELEMETRY_TTL_MS = Number(process.env.PC_CONTROL_TELEMETRY_TTL_MS || 30000);
 const TELEMETRY_PERSIST_MS = 30000;
 
+// Raw (unsanitized)
+// foreground/priority-process identity, refreshed on every real telemetry capture.
 let rawIdentityCache = { at: 0, foreground: null, priorityProcess: null };
 function rawForegroundIdentity() {
   return rawIdentityCache.foreground || rawIdentityCache.priorityProcess || null;
 }
+// Network reachability (DNS / ping / external HTTPS) is the heavy ~10s part of a
+// capture and changes slowly, so it runs on its own slow cadence; light captures
+// skip it and reuse the last network result. This keeps the core (load/RAM/GPU/
+// processes/power/temps) refreshing fast without paying the network cost each tick.
 const NETWORK_TTL_MS = Number(process.env.PC_CONTROL_NETWORK_TTL_MS || 60000);
 const networkCache = { value: null, at: 0 };
 const STATUS_AUX_TTL_MS = Number(process.env.PC_CONTROL_STATUS_AUX_TTL_MS || 30000);
 const statusAuxCache = { value: null, at: 0, pending: null };
 
+// Cheap in-process live sample (os module, no PowerShell spawn). The observer
+// overlays this onto the cached heavy telemetry each tick so load/memory-driven
+// mode and power swaps stay responsive (~observer interval) even though the full
+// capture runs on a slower cadence. This decouples responsiveness from the
+// expensive PowerShell capture so we never enter a capture-every-tick feedback
+// loop that would itself stress the CPU.
 let _prevCpuTimes = null;
 function liveCpuLoadPct() {
   const cpus = os.cpus();
@@ -2826,6 +2971,7 @@ function persistTelemetrySnapshot(value) {
   }
   telemetryCache.lastPersistAt = Date.now();
   writeJson(telemetrySeedPath, value).catch(() => {
+    // Snapshot persistence is best-effort; never disturb the capture path.
   });
 }
 
@@ -3202,15 +3348,8 @@ public class FgWin {
     try { $fgPath = $fgProc.Path } catch {}
     $w = $rect.Right - $rect.Left
     $h = $rect.Bottom - $rect.Top
-    # [[Claude | Claude Fable 5 | 2026-08-12 03:24 UTC | change]] Fullscreen is now measured
+    # Fullscreen is now measured
     # against THE MONITOR THE WINDOW IS ACTUALLY ON (MonitorFromWindow + GetMonitorInfo).
-    # It previously compared the window against Win32_VideoController's
-    # CurrentHorizontalResolution -- the PRIMARY ADAPTER's mode. On a multi-monitor or
-    # DPI-scaled desktop that is the wrong rectangle, so a genuinely fullscreen game on a
-    # secondary display read as windowed and never triggered the gaming path. Borderless
-    # fullscreen (the default for most modern titles) is detected from the window STYLE:
-    # covering the monitor with no caption bar is borderless, which the size test alone
-    # cannot distinguish from a maximized window.
     $fullscreen = $false
     $borderless = $false
     $monitorW = 0
@@ -3258,7 +3397,7 @@ public class FgWin {
     }
   }
 } catch {}
-# [[Claude | Claude Fable 5 | 2026-08-12 03:24 UTC | change]] Anti-cheat / online-game
+# Anti-cheat / online-game
 # runtimes. Their presence is a cheap (~30ms), highly specific signal that a protected
 # game is live -- nothing else on a desktop runs these. Scanned separately because the
 # process table is capped at the top 80 by working set and an anti-cheat driver shim is
@@ -4028,6 +4167,9 @@ try {
     processes: [],
     recentEvents: []
   });
+  // PowerShell ConvertTo-Json unwraps single-element collections into a lone
+  // object, so processes/recentEvents can arrive as objects. Normalize to arrays
+  // so every consumer (policy .map, the cockpit) is safe.
   const toArray = (value) => (Array.isArray(value) ? value : value == null ? [] : [value]);
   parsedTelemetry.recentEvents = toArray(parsedTelemetry.recentEvents);
   parsedTelemetry.processes = toArray(parsedTelemetry.processes);
@@ -4041,6 +4183,8 @@ try {
     nowMs: Date.now(),
     thresholdMs: EXTENDED_IDLE_MS
   });
+  // Full captures refresh the network cache; light (skip-network) captures reuse
+  // it so the UI and policy still see real network health between slow refreshes.
   if (!parsedTelemetry.error) {
     if (!skipNetwork && parsedTelemetry.network) {
       parsedTelemetry.network.sampledAt = new Date().toISOString();
@@ -4050,12 +4194,18 @@ try {
       parsedTelemetry.network = { ...networkCache.value, cached: true };
     }
   }
+  // Identify any game
+  // BEFORE policy runs, so classifyPriority reads a named verdict instead of
+  // re-deriving "big fullscreen GPU thing" from raw numbers every tick.
   try {
     parsedTelemetry.game = await resolveGameContext(parsedTelemetry);
   } catch (error) {
     parsedTelemetry.game = { detected: false, confirmed: null, candidates: [], error: error?.message || String(error) };
   }
 
+  // Capture the real
+  // identity before it gets sanitized away below, so labFrameCheck/labGpuThieves
+  // can still function for shipping-build titles. See rawIdentityCache comment.
   rawIdentityCache = {
     at: Date.now(),
     foreground: parsedTelemetry.foreground ? { name: parsedTelemetry.foreground.name, pid: parsedTelemetry.foreground.pid } : null,
@@ -4069,10 +4219,14 @@ try {
   });
 }
 
+// ---------------------------------------------------------------------------
+// GAME RESOLUTION.
 const GPU3D_PROBE_MIN_INTERVAL_MS = Number(process.env.PC_CONTROL_GPU3D_PROBE_MS || 60000);
 const GPU3D_PROBE_ENABLED = process.env.PC_CONTROL_GPU3D_PROBE !== "0";
 let gpu3dProbeState = { at: 0, value: null, pending: null };
 let gameWatchState = { key: null, firstSeenMs: null, warmupRecorded: false };
+// The last game we positively identified, kept after the process exits so the
+// session-end outcome can still be attributed to the right title.
 let lastConfirmedGame = null;
 
 export function __resetGameWatch() {
@@ -4085,6 +4239,10 @@ export function getLastConfirmedGame() {
   return lastConfirmedGame;
 }
 
+// Thread the silent band-trial
+// arm and the per-title thermal fingerprint into policy so the LIVE resolver path and the
+// stateless STATUS path compute the identical power target. Both are observer-owned and
+// exist only while a competitive session is running.
 export function attachCompetitiveSignals(policy) {
   if (policy && typeof policy === "object") {
     if (observerState.competitiveTrial) policy.competitiveTrial = observerState.competitiveTrial;
@@ -4093,6 +4251,13 @@ export function attachCompetitiveSignals(policy) {
   return policy;
 }
 
+// Per-PID GPU 3D-engine utilization. This is the one signal that definitively
+// separates rendering from video decode (a fullscreen YouTube tab uses the
+// VideoDecode engine, a game uses 3D) -- but it measures ~1.1s steady-state on
+// this machine, far too slow for the sampling loop. So it is an ON-DEMAND
+// TIEBREAKER: shouldProbe3dEngine() only asks for it when the cheap signals were
+// inconclusive AND the old heuristic would have fired, which is precisely the
+// fullscreen-video case. Rate-limited, and never run while a game is confirmed.
 export async function captureGpu3dByPid({ timeoutMs = 8000 } = {}) {
   const result = await runPowerShell(
     `
@@ -4147,9 +4312,15 @@ async function gpu3dSample() {
         gpu3dProbeState.pending = null;
       });
   }
+  // Never block the capture on it: use the previous sample this tick and let the
+  // fresh one land for the next.
   return gpu3dProbeState.value;
 }
 
+// The library scan costs ~1.3s and a game library changes on the order of weeks,
+// so it is refreshed lazily in the BACKGROUND and never blocks a capture. The
+// first tick after startup runs on whatever is already cached (possibly nothing);
+// the scan lands for the next one.
 let libraryScanPending = null;
 function refreshGameLibraryInBackground(index) {
   if (libraryScanPending) return;
@@ -4200,6 +4371,8 @@ export async function resolveGameContext(telemetry = {}, { library = null, allow
           processes: evidenceProcesses,
           library: index,
           gpuUtil,
+          // Only the foreground window can be fullscreen; a background process
+          // must earn its verdict on identity, not on someone else's window.
           fullscreen: isForeground && fullscreen,
           borderlessFullscreen: isForeground && borderlessFullscreen,
           gpu3dPctByPid,
@@ -4208,6 +4381,8 @@ export async function resolveGameContext(telemetry = {}, { library = null, allow
         return { ...verdict, pid: process.pid ?? null, foreground: isForeground };
       })
       .filter((verdict) => verdict.likely || verdict.isGame)
+      // A confirmed game outranks a merely-likely one even if the likely one owns
+      // the foreground; among equals, the foreground window wins.
       .sort((a, b) =>
         (Number(b.isGame) - Number(a.isGame))
         || (Number(b.foreground) - Number(a.foreground))
@@ -4216,6 +4391,7 @@ export async function resolveGameContext(telemetry = {}, { library = null, allow
   let ranked = classify(null);
   let best = ranked[0] || null;
 
+  // Ambiguous + the legacy heuristic would have fired -> pay for the tiebreaker.
   if (allowProbe && best && shouldProbe3dEngine(best, { fullscreen: fullscreen || borderlessFullscreen, gpuUtil })) {
     const byPid = await gpu3dSample();
     if (byPid) {
@@ -4228,6 +4404,9 @@ export async function resolveGameContext(telemetry = {}, { library = null, allow
   const stanceEntry = confirmed ? index?.titles?.[confirmed.key] || null : null;
   const stance = confirmed ? decideLaunchStance(stanceEntry) : null;
 
+  // Per-title warm-up learning: how long from "process exists" to "actually
+  // rendering". Recognition is immediate and never waits for this; the sample
+  // only informs WHEN Competitive engages next time (see COMPETITIVE_PRIOR).
   if (confirmed) {
     lastConfirmedGame = { key: confirmed.key, title: confirmed.title, name: confirmed.name, at: new Date().toISOString() };
     const nowMs = Date.now();
@@ -4252,7 +4431,12 @@ export async function resolveGameContext(telemetry = {}, { library = null, allow
     detected: Boolean(confirmed),
     confirmed,
     candidates: ranked.slice(0, 5),
+    // True while a confirmed game has not yet been seen rendering this session --
+    // i.e. we are still inside its launch/menu window. Only the launch-timing
+    // exception uses this; a mid-session lull is a different thing entirely.
     preActivity: Boolean(confirmed) && !gameWatchState.warmupRecorded,
+    // Engage Competitive now, or wait until it is actually rendering? The prior
+    // says Competitive is right for a game; this only decides the timing.
     stance: stance?.stance || (confirmed ? COMPETITIVE_PRIOR.startingStance : null),
     stanceReason: stance?.reason || null,
     engageNow: Boolean(confirmed) && stance?.stance === GAME_STANCES.immediateCompetitive,
@@ -4323,6 +4507,8 @@ async function readStatusAuxiliary(options = {}) {
 
   const pending = Promise.all([
     maybeArchiveOldAuditRecords(),
+    // Bounded read for the status payload (see compactAuditForStatus): the full-fidelity
+    // log stays on disk and is served by /api/audit.
     readAudit({ limit: STATUS_AUDIT_LIMIT }),
     readLedger(80),
     readRecoveryState(),
@@ -4414,6 +4600,9 @@ export async function getStatus(options = {}) {
   const performanceKnowledge = summarizeExternalPerformanceKnowledge();
   const hardwareProfile = summarizeHardwareProfile(telemetry);
   const mlDecisionLedger = summarizeGovernorDecisionLedger(aux.mlDecisionLedgerStore);
+  // Adaptive power target the self-heal loop is converging toward. Prefer the
+  // live smoothed value cached by the observer; fall back to an instantaneous
+  // resolution if the observer hasn't run yet or the mode just changed.
   attachCompetitiveSignals(policy);
   const cachedAdaptive = getLastResolvedPlan();
   const adaptivePower = cachedAdaptive && cachedAdaptive.modeId === state.modeId
@@ -4446,6 +4635,8 @@ export async function getStatus(options = {}) {
     state,
     relief
   });
+  // Live autonomous-executor state for the cockpit: prefer the observer's last
+  // recorded decision; fall back to a fresh snapshot before the observer's first tick.
   const mlExecutor = {
     ...(observerState.mlExecution || planMlExecution({
       gate: mlExecutionGate,
@@ -4498,6 +4689,9 @@ export async function getStatus(options = {}) {
     policy,
     protectedApps: protectedAppRules,
     learning,
+    // The "Why" engine: a
+    // plain-English account of why this mode and this band are active, what is holding
+    // them, and what would change them. Read-only presenter over decisions already made.
     explain: explainDecision({
       policy,
       adaptivePower,
@@ -4505,6 +4699,8 @@ export async function getStatus(options = {}) {
       overdriveLock: overdriveLockStatus(state)
     }),
     audit: compactAuditForStatus(aux.audit),
+    // Silent competitive layer: what is currently latched, the trial arm this
+    // session runs, and the per-title thermal read. Surfaced for the Lab page.
     competitiveTuning: {
       ...(await competitiveTuningStatus()),
       trial: observerState.competitiveTrial || null,
@@ -4616,6 +4812,8 @@ export async function setLearnedAppDecision(options = {}) {
   return learningStore.applyAppDecision(options);
 }
 
+// Overdrive hold: block autonomous sources from leaving user-selected Overdrive for a
+// bounded window. User-initiated changes and safety downshifts always pass through.
 export function overdriveLockDecision({
   currentModeId = null,
   armedAtIso = null,
@@ -4629,6 +4827,7 @@ export function overdriveLockDecision({
   if (OVERDRIVE_LOCK_SAFETY_SOURCES.has(String(source))) {
     return { blocked: false, remainingSeconds: 0, safetyBypass: true, reason: "safety source bypasses the Overdrive hold" };
   }
+  // The user is never blocked. Only autonomous actors are held.
   if (!OVERDRIVE_AGENT_SOURCES.has(String(source))) {
     return { blocked: false, remainingSeconds: 0, userChoice: true, reason: "user-initiated change is always allowed" };
   }
@@ -4648,6 +4847,9 @@ export function overdriveLockDecision({
   };
 }
 
+// Why/simulate entry points.
+// getWhy answers "why is the machine doing this right now"; runSimulation answers
+// "what WOULD it do if X happened" using the same pure resolvers, changing nothing.
 export async function getWhy() {
   const status = await getStatus();
   return { ok: true, explain: status.explain, mode: status.state.modeId, plan: status.v2?.adaptivePower?.plan || null };
@@ -4663,12 +4865,15 @@ export async function runSimulation(key = null) {
   return { ok: true, ...simulateAll({ learning, state }) };
 }
 
+// Game-recognition entry points.
 export async function getGames() {
   const snapshot = await gameLibrarySnapshot();
   const telemetry = await captureTelemetry({ maxAgeMs: 30000 });
   return {
     ok: true,
     ...snapshot,
+    // What is running right now, so the UI can offer a one-click correction on the
+    // thing actually on screen rather than making the owner hunt through a list.
     current: telemetry?.game?.confirmed || null,
     candidates: (telemetry?.game?.candidates || []).map((candidate) => ({
       key: candidate.key,
@@ -4707,6 +4912,9 @@ export async function setGameVerdict(body = {}) {
   if (!result.ok) {
     return result;
   }
+  // Invalidate the cached telemetry so the correction takes effect on the very next
+  // read rather than after the current TTL — a correction the owner cannot see land
+  // is a correction they will make twice.
   telemetryCache.at = 0;
   await appendAudit({
     level: "info",
@@ -4717,6 +4925,14 @@ export async function setGameVerdict(body = {}) {
   return { ok: true, ...result, ...(await gameLibrarySnapshot()) };
 }
 
+// ---------------------------------------------------------------------------
+// PERFORMANCE LAB — the
+// owner's chosen subpage surface. On-demand measurements only; the buttons run when
+// clicked and change nothing except eco-cage (owner-click, protected-app-guarded).
+// ---------------------------------------------------------------------------
+// Interrupt shepherding
+// wrappers. Owner-invoked only. Apply refuses while a game is live: it restarts the
+// NIC (~1-2s blip), which must never land mid-match.
 export async function labIrqAudit() {
   return auditIrqShepherd();
 }
@@ -4951,6 +5167,13 @@ export async function labFrameCheck({ seconds = 6 } = {}) {
     || telemetry?.priorityApp?.process?.name
     || null;
   if (!target) return { ok: false, error: "No foreground workload to measure." };
+  // `target` above is the
+  // DISPLAY name (sanitized for shipping-build titles) and is what the response
+  // returns/shows. PresentMon needs the actual executable name to find the process —
+  // passing it the sanitized "Foreground workload" placeholder guaranteed capture
+  // failure for every Unreal Engine title. Use the real name from the raw-identity
+  // side channel for the capture call only; falls back to `target` if unavailable
+  // (e.g. a library-matched game.confirmed.name, which is already real).
   const captureTarget = telemetry?.game?.confirmed?.name || rawForegroundIdentity()?.name || target;
   const stats = await captureFrameStats({ processName: captureTarget, seconds: Math.max(3, Math.min(15, Number(seconds) || 6)) });
   return {
@@ -4970,6 +5193,12 @@ export async function labGpuThieves() {
   const telemetry = await captureTelemetry({ maxAgeMs: 30000 });
   const processes = Array.isArray(telemetry?.processes) ? telemetry.processes : [];
   const gameName = telemetry?.game?.confirmed?.name || null;
+  // A shipping-build game
+  // with no library match has its process-list name sanitized to the generic display
+  // label, so name-matching alone silently failed to recognize it as "the game" and it
+  // fell into the thieves list instead. pid is untouched by sanitization, so match on
+  // pid too (still shown with the sanitized name — this only fixes classification, not
+  // display).
   const gamePid = rawForegroundIdentity()?.pid ?? null;
   const rows = Object.entries(byPid)
     .map(([pid, pct]) => {
@@ -5192,6 +5421,8 @@ export async function labDriveBench() {
     for (const drive of ranked.slice(1)) {
       const titles = titlesByDrive[String(drive.drive).toUpperCase()] || [];
       if (titles.length && fastest.seqReadMBps > drive.seqReadMBps * 2) {
+        // Was a literal
+        // "sit(s)" placeholder instead of real subject-verb agreement.
         const verb = titles.length > 1 ? "sit" : "sits";
         advice.push(`${titles.slice(0, 4).join(", ")} ${verb} on ${drive.drive}: (${drive.seqReadMBps} MB/s) — ${fastest.drive}: is ${Math.round(fastest.seqReadMBps / Math.max(1, drive.seqReadMBps))}x faster for load times.`);
       }
@@ -5200,6 +5431,9 @@ export async function labDriveBench() {
   return { ok: drives.length > 0, drives, titlesByDrive, advice, benchedAt: new Date().toISOString() };
 }
 
+// Performance Lab mouse
+// tuning is owner-click-only and one-shot. It never runs from the observer or ML
+// loop, and the helper process exits after every status/apply request.
 const MOUSE_CONTROL_BACKUP_PATH = path.join(dataDir, "mouse-control-backup.json");
 const MOUSE_POLLING_RATES = Object.freeze([125, 250, 500, 1000]);
 
@@ -5289,6 +5523,7 @@ async function saveMouseControlBaseline(status) {
     await fs.access(MOUSE_CONTROL_BACKUP_PATH);
     return;
   } catch {
+    // First owner change captures the durable restore point.
   }
   const baseline = {
     schema: "pc-control-plane-mouse-baseline/v1",
@@ -5372,6 +5607,7 @@ export async function labMouseRestore() {
   return withMouseRestoreState(result.ok ? { ...result, message: "Restored the saved mouse baseline." } : result);
 }
 
+// Live view of the Overdrive hold for status/UI: how much of the 20 minutes is left.
 export function overdriveLockStatus(state = {}, nowMs = Date.now()) {
   if (state.modeId !== "overdrive" || !state.overdriveArmedAt) {
     return { active: false, remainingSeconds: 0 };
@@ -5392,6 +5628,7 @@ export function overdriveLockStatus(state = {}, nowMs = Date.now()) {
   };
 }
 
+// Async wrapper used by applyMode: reads the persisted arm time.
 async function evaluateOverdriveLock(targetModeId, options = {}) {
   const state = await readState();
   const decision = overdriveLockDecision({
@@ -5408,11 +5645,14 @@ async function evaluateOverdriveLock(targetModeId, options = {}) {
   return {
     blocked: true,
     remainingSeconds: decision.remainingSeconds,
+    // Addressed to the agent, not the user: the user can switch whenever they like.
     message: `Autonomous switch away from user-selected Overdrive declined for another ${minutes}m ${seconds}s. You can change mode yourself at any time; safety downshifts still apply.`
   };
 }
 
 export function safeAutoTarget(policy, currentModeId, automations = defaultAutomations) {
+  // Safety downshifts come first. These may pull the user out of ANY mode,
+  // including Overdrive, because crash/thermal pressure overrides user intent.
   if (automations.crashRecovery !== false && policy.crashRecovery?.nextMode) {
     return policy.crashRecovery.nextMode;
   }
@@ -5455,16 +5695,29 @@ export function safeAutoTarget(policy, currentModeId, automations = defaultAutom
     return null;
   }
 
+  const lockedMode = normalizePowerControl(policy.powerControl).lockedMode;
+  if (lockedMode) {
+    // Emergency exit never automatically re-enters user-only Overdrive.
+    return lockedMode === currentModeId ? null : lockedMode === "overdrive" ? "balanced" : lockedMode;
+  }
+
+  // Overdrive is user-only: once the user selects it, the autonomous system never
+  // switches AWAY from it for workload reasons (only the safety downshifts above).
   if (currentModeId === "overdrive") {
     return null;
   }
 
-  const target = policy.suggestedMode;
+  // Ordinary workload selection never enters emergency-only Conservative.
+  // Overdrive is user-only; an explicitly locked Conservative mode was handled above.
+  const target = policy.suggestedMode === "conservative" ? "balanced" : policy.suggestedMode;
+  if (policy.suggestedMode === "conservative" && target === currentModeId) return null;
   if (
     target &&
     target !== "overdrive" &&
     ["conservative", "balanced", "performance", "competitive", "agentic"].includes(target)
   ) {
+    // Mode stickiness (rule 7c):
+    // pick the best mode, then STAY in it and ride the in-mode bands. Every reason to LEAVE a
     if (target !== currentModeId && modeStaySuppressesSwitch(target, currentModeId, policy.priority)) {
       return null;
     }
@@ -5473,20 +5726,35 @@ export function safeAutoTarget(policy, currentModeId, automations = defaultAutom
   return null;
 }
 
+// Rest/homeostasis modes: their useful range is often inside every active workload
+// mode's band, so leaving an active mode for one of these should be deliberate.
 const REST_MODES = new Set(["balanced", "conservative"]);
 const ACTIVE_WORKLOAD_MODES = new Set(["performance", "competitive", "agentic"]);
 
+// Mode stickiness predicate (rule 7c). Returns true when an autonomous workload switch
+// to `target` should be SUPPRESSED so the system stays in `currentModeId` and rides its
+// bands. Safety/crash targets never reach here (they return earlier in safeAutoTarget).
 function modeStaySuppressesSwitch(target, currentModeId, priority = {}) {
   const posture = typeof priority === "string" ? priority : priority?.posture;
+  // Extended-inactivity sleep to Conservative is a legitimate "leave the mode" reason
+  // (rule 7b) and is never suppressed.
   if (posture === "inactivity") {
     return false;
   }
+  // Cooling targets must reach the band-first gate so the system can audit/use
+  // the current mode's power band before escalating modes.
   if (posture === "cooling" || posture === "recovery") {
     return false;
   }
+  // Only a drop toward a REST mode is a candidate for suppression. Switching INTO an
+  // active workload mode (Performance / Competitive / Agentic), or climbing to a higher
+  // ceiling, reflects a genuinely different/again-more-demanding workload and is allowed.
   if (!REST_MODES.has(target)) {
     return false;
   }
+  // A stable Balanced/Desktop/Focal-work suggestion means the active workload is
+  // gone. Let it pass into the mode-stability governor, which applies a longer
+  // rest-return dwell to prevent quick flicker between modes.
   if (isRestModeReturnTarget({ priority, currentModeId, target })) {
     return false;
   }
@@ -5495,6 +5763,9 @@ function modeStaySuppressesSwitch(target, currentModeId, priority = {}) {
   if (!Number.isFinite(currentCeiling) || !Number.isFinite(targetCeiling)) {
     return false;
   }
+  // Suppress only when the current mode already reaches at least as high as the rest
+  // target — so recovering UP out of Conservative to Balanced (a real capability gain)
+  // is still permitted.
   return targetCeiling <= currentCeiling;
 }
 
@@ -5557,7 +5828,17 @@ export function evaluateIdleReturnTarget({
 }
 
 export function sessionQualifiedTarget(interactiveDesktop, policy, currentModeId, automations, target) {
-  return interactiveDesktop || isSafetyAutoTarget(policy, currentModeId, automations, target) ? target : null;
+  if (interactiveDesktop || isSafetyAutoTarget(policy, currentModeId, automations, target)) return target;
+  const lockedMode = normalizePowerControl(policy.powerControl).lockedMode;
+  const emergency = policy.thermalState?.severity === "critical" ||
+    policy.thermalState?.recommendedAction === "conservative-cooldown" ||
+    policy.health?.state === "Strained" || policy.crashRecovery?.nextMode ||
+    policy.failureRemediation?.safetyTargetMode || policy.failureWatchlist?.autoDownshift;
+  // A signed-out worker may exit emergency saving without inferring a foreground workload.
+  if (currentModeId === "conservative" && lockedMode !== "conservative" && !emergency) {
+    return lockedMode && lockedMode !== "overdrive" ? lockedMode : "balanced";
+  }
+  return null;
 }
 
 function isSafetyAutoTarget(policy, currentModeId, automations = defaultAutomations, target = null) {
@@ -5565,6 +5846,14 @@ function isSafetyAutoTarget(policy, currentModeId, automations = defaultAutomati
     return false;
   }
   if (automations.crashRecovery !== false && policy.crashRecovery?.nextMode === target) {
+    return true;
+  }
+  if (
+    automations.crashRecovery !== false &&
+    policy.failureWatchlist?.autoDownshift &&
+    ["overdrive", "performance", "competitive"].includes(currentModeId) &&
+    target === "balanced"
+  ) {
     return true;
   }
   if (
@@ -5660,6 +5949,10 @@ export function modeSwitchStabilityConfig({
   };
 }
 
+// A narrower predicate: targets driven by a genuine crash / failure / hardware-
+// danger signal (NOT thermal/Strained). Gaming supremacy supersedes the thermal
+// mode switch (the power floor sheds heat inside Competitive instead), but it
+// never suppresses a crash/failure downshift — those still move the mode.
 function isCrashOrFailureTarget(policy, currentModeId, automations = defaultAutomations, target = null) {
   if (!target) {
     return false;
@@ -5678,6 +5971,11 @@ function isCrashOrFailureTarget(policy, currentModeId, automations = defaultAuto
   );
 }
 
+// Competitive mode authority:
+// confirmed play owns the mode while the in-mode 02-05 band handles ordinary load,
+// hot readings, and unrelated advisories. Safety still exits for a correlated crash,
+// a real remediation downshift, or critical heat confirmed across three observer
+// samples after the Competitive band has reached its cooling floor.
 const GAMING_CRITICAL_SUSTAINED_TICKS = 3;
 
 export function evaluateCompetitiveModeAuthority({
@@ -5721,6 +6019,7 @@ export function evaluateCompetitiveModeAuthority({
 
   const critical = automations.thermalProtection !== false && policy?.thermalState?.severity === "critical";
   if (critical) {
+    // Never climb back into Competitive while the current reading is critical.
     if (currentModeId !== "competitive") {
       return { target, activeGame: true, held: false, recovering: false, reason: "critical heat blocks Competitive recovery" };
     }
@@ -5812,12 +6111,15 @@ export async function createDryRunPlan(modeId = null) {
   };
 }
 
-export async function applyPlannedActions(correlationId) {
+export function applyPlannedActions(correlationId) {
+  return serializeModeControl(() => applyPlannedActionsSerialized(correlationId));
+}
+
+async function applyPlannedActionsSerialized(correlationId) {
   const plan = await readPlan(correlationId);
   if (!plan) {
     return { ok: false, message: `No persisted plan found for ${correlationId}.` };
   }
-  holdManualTransition(plan.targetMode?.id, "plan-apply");
   const ageMs = planAgeMs(plan);
   if (ageMs > PLAN_APPLY_MAX_AGE_MS) {
     const message = "Dry-run plan expired. Create a fresh plan before applying.";
@@ -5881,7 +6183,9 @@ export async function applyPlannedActions(correlationId) {
     };
   }
 
-  const actionsToRun = executableActions(plan);
+  // Commit the logical mode only after the other writes have succeeded.
+  const actionsToRun = executableActions(plan).sort((a, b) =>
+    Number(a.type === "state.setMode") - Number(b.type === "state.setMode"));
   if (actionsToRun.length === 0) {
     const advisoryActionCount = (plan.plannedActions || []).length;
     const message = "No executable changes in this plan; advisory items remain for review.";
@@ -5941,15 +6245,10 @@ export async function applyPlannedActions(correlationId) {
     });
     let result = { ok: true, message: "No-op." };
     if (action.type === "state.setMode") {
-      const current = await readState();
-      await writeState({
-        ...current,
-        modeId: plan.targetMode.id,
-        lastAppliedAt: new Date().toISOString(),
-        lastAction: `Applied V2 plan ${plan.correlationId}.`,
-        lastPlanCorrelationId: plan.correlationId
-      });
-      result = { ok: true, message: `State mode set to ${plan.targetMode.label}.` };
+      result = await applyModeSerialized(plan.targetMode.id, false, { source: "manual-plan" });
+      if (result.ok) {
+        await writeState({ ...(await readState()), lastPlanCorrelationId: plan.correlationId });
+      }
     } else if (action.type === "power.setPlan") {
       result = await setPowerPlanByName(action.desired, false);
     } else if (action.type === "session.applyPrep") {
@@ -5997,7 +6296,11 @@ export async function applyPlannedActions(correlationId) {
   };
 }
 
-export async function panicRestore(dryRun = true) {
+export function panicRestore(dryRun = true) {
+  return serializeModeControl(() => panicRestoreSerialized(dryRun));
+}
+
+async function panicRestoreSerialized(dryRun = true) {
   const correlationId = createCorrelationId("panic");
   const actions = [
     {
@@ -6051,12 +6354,19 @@ export async function panicRestore(dryRun = true) {
   const powerResult = await setPowerPlanByName("03 - Balanced Mode (Daily Driver)", false);
   const restoreResult = await restoreSessionApps(false);
   const priorState = await readState();
+  const restoredControl = editPowerControl(priorState.powerControl, { modeId: "balanced", tier: null }, "balanced");
+  if (restoredControl.lockedMode) restoredControl.lockedMode = "balanced";
   await writeState({
     ...priorState,
-    modeId: "balanced",
+    modeId: powerResult.ok ? "balanced" : priorState.modeId,
+    powerControl: powerResult.ok ? restoredControl : priorState.powerControl,
+    // Panic restore doubles as the autonomous-executor kill switch: disable it and
+    // revert to the deterministic safety self-heal (which always keeps running).
     automations: { ...(priorState.automations || {}), mlExecution: false },
     lastAppliedAt: new Date().toISOString(),
-    lastAction: "Panic restore returned PC Control Plane to Balanced and disabled the autonomous executor."
+    lastAction: powerResult.ok
+      ? "Panic restore returned PC Control Plane to Balanced and disabled the autonomous executor."
+      : "Panic restore could not confirm Balanced; the prior mode was retained and the autonomous executor disabled."
   });
   observerState.mlExecution = { schema: "pc-control-plane-ml-executor/v1", active: false, status: "disabled", suppressRamRelief: false, suppressCpuRelief: false };
   const ok = Boolean(powerResult.ok && restoreResult.ok);
@@ -6214,7 +6524,11 @@ export async function getPriorityAppSessionHistory() {
   };
 }
 
-export async function setAutonomy(autonomy, pinned = null) {
+export function setAutonomy(autonomy, pinned = null) {
+  return serializeModeControl(() => setAutonomySerialized(autonomy, pinned));
+}
+
+async function setAutonomySerialized(autonomy, pinned = null) {
   const allowed = new Set(["manual-first", "advisory", "auto-safe"]);
   if (!allowed.has(autonomy)) {
     return { ok: false, message: `Unsupported autonomy mode: ${autonomy}` };
@@ -6288,6 +6602,11 @@ function displayDriverContainmentSignature(remediation = {}) {
   ].join("|");
 }
 
+// Fully autonomous failure handling. The remediation/prevention layers are pure
+// policy; this observer hook performs only bounded, reversible actions:
+// evidence traps, safety-target routing, and audit visibility. Concrete system
+// changes still happen through the existing safe handlers (mode auto-apply,
+// adaptive power self-heal, RAM/CPU relief), so the layer stays non-destructive.
 async function maybeAutonomousFailureHandling({ state, policy, learning }) {
   if (state?.autonomy !== "auto-safe") {
     return;
@@ -6461,6 +6780,8 @@ async function auditLearnedReliefGate({ state, policy, telemetry, ramGate, cpuGa
   });
 }
 
+// Autonomous, learning-governed relief. Runs only under genuine pressure, then
+// records whether the action actually helped so repeated no-op relief (e.g. a
 const RELIEF_GAMING_RAM_EMERGENCY_PCT = 95;
 
 async function maybeAutonomousRelief({ state, telemetry, policy }) {
@@ -6469,6 +6790,8 @@ async function maybeAutonomousRelief({ state, telemetry, policy }) {
   const influence = learningInfluenceEnabled(state);
   const gamingActive = isCompetitiveGamingSession(state?.modeId, telemetry);
   const priorityAppRunning = Boolean(telemetry?.priorityApp?.running);
+  // Standby-aware: gate relief on real (Available-based) pressure, not Free, so it
+  // never fires on reclaimable cache.
   const ramUsedPct = effectiveRamUsedPct(telemetry?.system);
   const cpuLoadPct = Number(telemetry?.system?.cpuLoadPct);
   const thermalSeverity = policy?.thermalState?.severity || "ok";
@@ -6483,7 +6806,12 @@ async function maybeAutonomousRelief({ state, telemetry, policy }) {
   let ramRan = false;
   let cpuRan = false;
 
+  // RAM: trim idle working sets under real memory pressure; learn effectiveness.
+  // Gaming supremacy: defer the trim during an active competitive session unless
+  // RAM is at the in-game emergency line (a trim can cause a brief hitch).
   const ramGamingDeferred = gamingActive && Number.isFinite(ramUsedPct) && ramUsedPct < RELIEF_GAMING_RAM_EMERGENCY_PCT;
+  // Suppress-only verified prevention from the autonomous executor: hold RAM relief
+  // if it repeatedly worsened outcomes. Never suppresses the safety floor.
   const ramPreventionHold = observerState.mlExecution?.suppressRamRelief === true;
   if (automations.memoryRelief !== false && Number.isFinite(ramUsedPct) && !ramGamingDeferred && !ramPreventionHold) {
     ramGate = evaluateReliefGate(store, "ram", {
@@ -6491,6 +6819,10 @@ async function maybeAutonomousRelief({ state, telemetry, policy }) {
     });
     if (ramGate.allowed) {
       observerState.lastMemoryReleaseAt = new Date(now).toISOString();
+      // Attribution first: if the pressure is a committed/leaked allocation or
+      // duplicated/runaway processes, a working-set trim cannot reclaim it.
+      // Name the cause and skip the futile trim rather than learning that the
+      // slow way (the 170 GB edge_engine lesson, applied proactively).
       const attribution = attributeResourcePressure({
         processes: telemetry?.processes || [],
         isProtected: (name) => isProtectedProcess(name)
@@ -6534,13 +6866,23 @@ async function maybeAutonomousRelief({ state, telemetry, policy }) {
     ? nextSustainedPressureStreak(observerState.cpuPressureStreak, cpuLoadPct)
     : 0;
 
+  // CPU: soft cap may run for sustained high CPU pressure or the original
+  // hot/critical + power-floor last-resort path. Fire and forget so the observer
+  // tick is never blocked for the pulse.
   const lastResolved = getLastResolvedPlan();
   const powerAtFloor = lastResolved &&
     Number.isFinite(lastResolved.tier) && Number.isFinite(lastResolved.floor) &&
     lastResolved.tier <= lastResolved.floor;
   if (observerState.mlExecution?.suppressCpuRelief === true) {
+    // Suppress-only verified prevention from the autonomous executor: CPU relief
+    // repeatedly worsened outcomes here, so the executor holds it. This only ever
+    // makes the system more cautious; it never relaxes a gate or the safety floor.
     cpuEligibility = { eligible: false, reason: "executor prevention hold: CPU relief recently worsened outcomes" };
   } else if (gamingActive && thermalSeverity !== "hot" && thermalSeverity !== "critical") {
+    // Gaming supremacy: the sustained-CPU-pressure relief path (a soft clock cap)
+    // would hurt the game, so during a competitive session CPU relief is allowed
+    // ONLY as a thermal emergency — which here means the 5950X's 92.4 C hot or
+    // 94.5 C software-critical line. High-but-cool gaming CPU load is left alone.
     cpuEligibility = { eligible: false, reason: "gaming supremacy: CPU relief deferred (no thermal emergency)" };
   } else {
     cpuEligibility = evaluateCpuReliefEligibility({
@@ -6648,6 +6990,9 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
   observerState.running = true;
 
   async function tick() {
+    // Telemetry collection can occasionally take longer than the observer
+    // interval. Never let two control cycles act on different cached snapshots
+    // at once; the next scheduled cycle will use fresher evidence.
     if (observerState.tickInFlight) {
       observerState.skippedOverlappingTicks += 1;
       return;
@@ -6655,7 +7000,10 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
     observerState.tickInFlight = true;
     try {
       const state = await readState();
+      // Overlay a fresh, cheap CPU/RAM sample so load-driven decisions react every
+      // observer tick even when the heavy capture underneath is on a slower cadence.
       const captured = overlayLiveCore(await captureTelemetry());
+      // Last-input readings belong to the collecting Windows session.
       const telemetry = interactiveDesktop ? captured : { ...captured, input: null };
       if (interactiveDesktop) trackObserverTask(tickDesktopComfort(telemetry));
       if (activeFutureIso(observerState.gpuReliefHoldUntil)) {
@@ -6671,6 +7019,7 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
       let mlExecutionGate = null;
       observerState.lastTickAt = new Date().toISOString();
       observerState.lastError = null;
+      // Close out the efficacy of a recent auto mode switch (did health improve?).
       await recordPendingModeEfficacy(policy.health.state);
       await recordPendingGpuReliefOutcome(telemetry, policy);
 
@@ -6726,6 +7075,7 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
         }
         await advanceMlGovernorDecisionLoop({ governor: mlGovernor, state, telemetry, policy, adaptivePower });
 
+        // Level 5 autonomous EXECUTOR. Promotes the governor from a verified
         const mlExec = planMlExecution({
           gate: mlExecutionGate,
           automations: state.automations,
@@ -6842,6 +7192,13 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
           message: "Observer detected competitive gaming session start.",
           details: { sessionId: session.id }
         });
+        // Competitive session
+        // additions, all SILENT (audited, never prompted):
+        //   - decide this session's band-trial arm (04 vs 05; 1% lows judge later),
+        //   - load the per-title thermal fingerprint,
+        //   - enroll the title's exe in the windowed-flip optimization (once),
+        //   - engage the session latches (timer, NIC, quiet hours, focus watcher;
+        //     the GPU clock latch follows play/lull in the per-tick block below).
         try {
           const confirmedGame = telemetry?.game?.confirmed || null;
           const gameKey = confirmedGame?.key || null;
@@ -6880,6 +7237,10 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
       }
       if (priorityAppRunning) {
         await samplePriorityAppSessionThermals({ telemetry, policy });
+        // Per-tick competitive
+        // follow-ups: track session thermal peaks (per-title fingerprint), and drive the
+        // GPU clock latch off the play/lull state with THERMAL SUPREMACY — any severity
+        // above "ok" releases the latch immediately, before efficiency concerns.
         try {
           const cpuT = Number(telemetry?.system?.cpuTempC);
           const gpuT = Number(telemetry?.gpu?.temperatureC);
@@ -6914,6 +7275,9 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
         }
       }
 
+      // Once a competitive gaming session is established (>30s in), take a single short
+      // PresentMon capture and fold real smoothness into the outcome score.
+      // Degrades silently when PresentMon isn't installed.
       if (
         priorityAppRunning &&
         !observerState.frameCaptureInFlight &&
@@ -6953,13 +7317,23 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
             message: "Observer detected competitive gaming session end.",
             details: { sessionId: session.id, outcomeScore: session.outcomeScore }
           });
+          // Learn from the outcome: update per-profile stats and guardrails.
           try {
             await learningStore.updateFromSession(session);
           } catch (error) {
             await noteSelfError("learning.error", `Learning update failed: ${error.message}`);
           }
+          // Attribute the outcome
+          // to the TITLE, not just the profile, and tag it with the mode it ran in. This is
+          // the only evidence that can ever argue a game down off Competitive, and under
+          // COMPETITIVE_PRIOR it has to accumulate (>=6 sessions, >=12 points better) before
+          // it is allowed to — deliberately harder than agreeing with the prior.
           try {
             const title = getLastConfirmedGame();
+            // The outcome now
+            // carries the session's thermal fingerprint (peaks + °C-at-engagement from
+            // thermal banking), and — if this session was a band-trial arm — its measured
+            // 1% lows become that arm's sample. 1% lows judge; the machine says nothing.
             const engagements = await drainEngagementTemps();
             const peaks = observerState.sessionThermalPeaks || {};
             if (title?.key) {
@@ -7006,6 +7380,9 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
             await noteSelfError("learning.error", `Per-title game learning failed: ${error.message}`);
           }
         }
+        // Release every session
+        // latch (GPU clocks, timer, NIC moderation, quiet hours, focus watcher) whether or
+        // not the session record existed — the latches must never outlive the session.
         try {
           const released = await releaseCompetitiveLatches("session-end");
           if (!released.already) {
@@ -7021,6 +7398,7 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
         observerState.competitiveTrial = null;
         observerState.gameTitleThermal = null;
         observerState.sessionThermalPeaks = null;
+        // Session over: clear any prior suspended-process registry from older builds.
         try {
           await resumeAllSuspended("session-end");
         } catch (error) {
@@ -7028,6 +7406,10 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
         }
       }
 
+      // Generic context sessions for agentic, media,
+      // work). A change in tracked context closes the old session (scored and
+      // fed to learning) and opens the new one — so every mode learns, not
+      // only explicit competitive gaming sessions.
       try {
         const contextLabel = priorityAppRunning ? null : policy.priority.label;
         const trackedProfile = contextLabel ? contextProfileFor(contextLabel) : null;
@@ -7063,6 +7445,9 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
         await noteSelfError("context.session-error", `Context session update failed: ${error.message}`);
       }
 
+      // Predictive cooling + per-host calibration: track the worst temperature's
+      // trend and, on a fast rise toward the hot line, mark the plan for a
+      // pre-emptive one-tier ease (the resolver applies it as hold-below-ceiling).
       try {
         const worstTempC = Number(policy?.thermalState?.worstTempC);
         const worstComp = policy?.thermalState?.worstComponent || null;
@@ -7073,6 +7458,10 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
         const hotLine = Number(THERMAL_THRESHOLDS?.[worstComp]?.hot) || 85;
         const calMargin = calibrationMarginC(observerState.thermalPeaks, { hot: hotLine });
         const predictive = evaluatePredictiveCooling(observerState.thermalHistory || [], { hot: hotLine, marginC: 3 + calMargin });
+        // Gaming supremacy: pre-emptive easing is a discretionary interruption, so
+        // it is suppressed during an active competitive session. Hard thermal
+        // safety (the 5950X's 92.4/94.5 C software hot/critical lines, a genuinely hot GPU)
+        // still acts normally.
         const gamingActive = isCompetitiveGamingSession(state.modeId, telemetry);
         const predictiveEase = predictive.ease && !gamingActive;
         telemetry.thermalTrend = {
@@ -7096,6 +7485,8 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
         await noteSelfError("thermal.trend-error", `Predictive cooling pass failed: ${error.message}`);
       }
 
+      // Self-healing: converge the power plan to the adaptive target
+      // (load + thermals + learning), bounded by the mode's band.
       try {
         const delegated = await maybeExecuteMlGovernorSafeHandler({
           gate: mlExecutionGate,
@@ -7112,6 +7503,8 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
         await noteSelfError("selfheal.error", `Convergence pass failed: ${error.message}`);
       }
 
+      // Autonomous, learning-governed relief (RAM working-set trim; soft CPU cap
+      // as a last resort). Non-destructive — never suspends or stops a process.
       try {
         const delegated = await maybeExecuteMlGovernorSafeHandler({
           gate: mlExecutionGate,
@@ -7128,6 +7521,7 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
         await noteSelfError("relief.error", `Autonomous relief pass failed: ${error.message}`);
       }
 
+      // Offender pipeline is advisory-only under the current health policy.
       try {
         await handleOffenders({ state, telemetry, policy });
       } catch (error) {
@@ -7173,6 +7567,9 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
           observerState.idleReturnOverdriveBlocked = false;
           observerState.lastIdleAudit = null;
         }
+        // Gaming supremacy is evidence-based, not forced: a confirmed game restores
+        // Competitive through the normal dwell, then the 02-05 band owns ordinary
+        // load/heat. Only correlated failure or sustained critical heat may escape.
         const initialGamingAuthority = evaluateCompetitiveModeAuthority({
           currentModeId: state.modeId,
           target,
@@ -7232,6 +7629,8 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
           observerState.lastGamingRecoveryAudit = null;
         }
         target = sessionQualifiedTarget(interactiveDesktop, policy, state.modeId, state.automations, gamingAuthority.target);
+        // Learned guardrails no longer BLOCK auto-activation of a candidate mode.
+        // When the autonomous system has decided a mode is the right workload
         if (learningInfluenceEnabled(state) && target && target !== state.modeId) {
           const guardrails = await learningStore.activeGuardrails();
           const guarded = guardrails.find((entry) => entry.profileId === target);
@@ -7244,8 +7643,18 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
               details: { target, guarded }
             });
           }
+          // target is intentionally NOT cleared — the mode activates; the
+          // resolver's guardrail power cap keeps it safe.
         }
-        if (target && target !== state.modeId) {
+        // Band-first autonomy: the in-mode power band (the 01-05 levels) is the
+        // PRIMARY lever; switching modes is the escalation lever. Defer a
+        // discretionary COOLING switch while the current band can lower, and a
+        // stable RECOVERY switch while the current band can raise. The in-mode
+        // levels are used first in both directions; safety and foreground
+        // workload/context changes still switch immediately.
+        const leavingEmergencyMode = state.modeId === "conservative" &&
+          state.powerControl?.lockedMode !== "conservative" && target && target !== "conservative";
+        if (target && target !== state.modeId && !leavingEmergencyMode) {
           const resolved = getLastResolvedPlan();
           const bandPosture = policy.bandFirstRecovery?.active ? "recovery" : policy.priority?.posture;
           const bandDecision = preferBandBeforeModeSwitch({
@@ -7280,6 +7689,12 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
             }
             target = null;
           }
+        }
+        if (target && !isSafetyAutoTarget(policy, state.modeId, state.automations, target)) {
+          const lockedMode = state.powerControl?.lockedMode;
+          const lockTarget = lockedMode === "overdrive" && state.modeId !== "overdrive" ? "balanced" : lockedMode;
+          if (lockTarget && target !== lockTarget) target = null;
+          if (target === "conservative" && lockedMode !== "conservative") target = "balanced";
         }
         const hold = manualTransitionHold();
         if (
@@ -7383,10 +7798,15 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
             });
           }
           observerState.lastAutoApplyAt = new Date().toISOString();
-          await applyMode(target, false, {
+          // Flag safety-driven
+          // switches so they bypass the Overdrive 20-minute hold (spec 6). Ordinary
+          // workload drift stays subject to the hold.
+          const applied = await applyMode(target, false, {
             source: "observer",
             safety: isSafetyAutoTarget(policy, state.modeId, state.automations, target)
           });
+          if (!applied.ok) throw new Error(applied.message || "Automatic mode change was not confirmed.");
+          // Start an efficacy measurement: capture health now, judge it later.
           observerState.pendingModeEfficacy = {
             action: `mode:${target}`,
             before: healthScore(policy.health.state),
@@ -7433,6 +7853,8 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
       try {
         await maybeSelfTreat("observer.catch");
       } catch {
+        // If the cure loop itself fails here, noteSelfError above will catch it on
+        // the next normal pass; never recurse from the top-level observer catch.
       }
     } finally {
       observerState.tickInFlight = false;
@@ -7454,12 +7876,18 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
   return observerState;
 }
 
-export async function applyMode(modeId, dryRun = true, options = {}) {
+export function applyMode(modeId, dryRun = true, options = {}) {
+  return serializeModeControl(() => applyModeSerialized(modeId, dryRun, options));
+}
+
+async function applyModeSerialized(modeId, dryRun = true, options = {}) {
+  if (!modes.some((entry) => entry.id === modeId)) return { ok: false, message: "Unknown mode." };
   const mode = getMode(modeId);
   const correlationId = createCorrelationId("mode");
   let snapshot = null;
   let targetPlanName = mode.powerPlanName;
   if (!dryRun) {
+    // Owner spec 6, corrected:
     const lockCheck = await evaluateOverdriveLock(mode.id, options);
     if (lockCheck.blocked) {
       await appendAudit({
@@ -7470,11 +7898,20 @@ export async function applyMode(modeId, dryRun = true, options = {}) {
       });
       return { ok: false, blocked: true, reason: "overdrive-lock", message: lockCheck.message, remainingSeconds: lockCheck.remainingSeconds };
     }
-    if (options.source !== "observer") {
-      holdManualTransition(mode.id, "mode-apply");
-    }
     const state = await readState();
     const telemetry = await captureTelemetry();
+    if (options.source === "observer") {
+      const currentPolicy = evaluatePolicy(telemetry, state);
+      const safety = isSafetyAutoTarget(currentPolicy, state.modeId, state.automations, mode.id);
+      const lockedMode = state.powerControl?.lockedMode;
+      const lockTarget = lockedMode === "overdrive" && state.modeId !== "overdrive" ? "balanced" : lockedMode;
+      if (!safety && ((lockTarget && lockTarget !== mode.id)
+        || (mode.id === "conservative" && state.powerControl?.lockedMode !== "conservative"))) {
+        return { ok: false, blocked: true, message: "Automatic mode change blocked by user control or emergency-only policy." };
+      }
+    }
+    // Land on the adaptive target for this mode given current load/thermals/
+    // learning, not a static constant, so the manual switch is immediately correct.
     try {
       const learning = await learningStore.summary();
       const policy = evaluatePolicy(telemetry, stateWithLearningInfluence(state, learning));
@@ -7488,6 +7925,7 @@ export async function applyMode(modeId, dryRun = true, options = {}) {
         targetPlanName = resolved.plan;
       }
     } catch {
+      // fall back to the mode's baseline plan
     }
     snapshot = await createSnapshot({
       reason: `Before applying mode ${mode.label}.`,
@@ -7511,18 +7949,35 @@ export async function applyMode(modeId, dryRun = true, options = {}) {
     });
   }
   const planResult = targetPlanName ? await setPowerPlanByName(targetPlanName, dryRun) : null;
+  if (!dryRun && planResult?.ok !== true) {
+    const message = planResult?.message || "Windows did not confirm the power plan; the mode was not changed.";
+    await appendAudit({ level: "warn", action: "mode.apply.failed", message, details: { planResult } });
+    await appendLedgerEvent({
+      correlationId, action: "mode.apply", status: "failed",
+      adapterId: "power-plan", adapterVersion: "2.0.0",
+      message, details: { planResult, snapshot: snapshot?.filePath }
+    });
+    return { ok: false, message, planResult };
+  }
   const message = dryRun
     ? `Dry run mode switch to ${mode.label}.`
     : `Applied mode ${mode.label}.`;
 
   if (!dryRun) {
+    if (options.source !== "observer") holdManualTransition(mode.id, "mode-apply");
     const state = await readState();
+    // Stamp when Overdrive was
+    // armed so the 20-minute hold (spec 6) has a reference point; clear it on exit.
     const overdriveArmedAt = mode.id === "overdrive"
       ? (state.modeId === "overdrive" && state.overdriveArmedAt ? state.overdriveArmedAt : new Date().toISOString())
       : null;
     await writeState({
       ...state,
       modeId: mode.id,
+      powerControl: {
+        ...state.powerControl,
+        lockedMode: options.source !== "observer" && state.powerControl?.lockedMode ? mode.id : state.powerControl?.lockedMode
+      },
       overdriveArmedAt,
       lastAppliedAt: new Date().toISOString(),
       lastAction: message
@@ -7560,7 +8015,11 @@ export async function applyMode(modeId, dryRun = true, options = {}) {
   };
 }
 
-export async function startPriorityAppSession(dryRun = true) {
+export function startPriorityAppSession(dryRun = true) {
+  return serializeModeControl(() => startPriorityAppSessionSerialized(dryRun));
+}
+
+async function startPriorityAppSessionSerialized(dryRun = true) {
   const discovery = await discoverPriorityAppInstallations();
   const correlationId = createCorrelationId("health-session");
   const candidate = discovery.candidates?.[0] || null;
@@ -7600,6 +8059,8 @@ export async function startPriorityAppSession(dryRun = true) {
     message: "Started competitive gaming session tracking.",
     details: { snapshot: snapshot.filePath, candidate }
   });
+  const modeResult = await applyModeSerialized("competitive", false, { source: "manual-session" });
+  if (!modeResult.ok) return modeResult;
   const session = await startPriorityAppSessionRecord({
     source: "manual-session",
     profile: "competitive",

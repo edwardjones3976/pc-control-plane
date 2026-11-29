@@ -1,3 +1,6 @@
+// learning.js: detect -> act -> verify -> learn.
+// The store learns caution, suggestions, and reversible session-scoped app
+// reputation. It does not silently create permanent allow/block rules.
 import path from "node:path";
 import { dataDir, protectedAppRules, learnedSessionWindow } from "./config.js";
 import { summarizeThermalReliability } from "./thermal-hierarchy.js";
@@ -42,6 +45,11 @@ export function summarizeSessionCrashes(crashes = []) {
   }
   return { total: list.length, hardwareRaw, hardwareDeduped, nonHardware };
 }
+// A session counts toward arming a MODE guardrail only if it went badly for a reason the
+// mode could influence. Non-hardware crashes always count. A low score is reconstructed
+// without the hardware-BSOD crash penalty (sessions.js deducts min(60, crashes*30)) so a
+// session dragged down SOLELY by a kernel BSOD does not arm the guardrail. Legacy records
+// without the split keep the original behavior.
 export function sessionIsModeBad(entry, badScore = 60) {
   const hasSplit = entry?.hardwareCrashes !== undefined || entry?.modeCrashes !== undefined;
   if (!hasSplit) {
@@ -404,6 +412,9 @@ function summarizeApps(learning) {
 }
 
 export function createLearningStore({ readJson, writeJson, appendAudit, archive = null }) {
+  // Optional long-term archive (e.g. the G: drive). Best-effort: archiving never
+  // blocks or fails a learning update, and the archive is retrieval-only history,
+  // not an active learning input.
   const archiveAppend = async (record) => {
     if (!archive || typeof archive.append !== "function") return;
     try { await archive.append(record); } catch { /* never block learning */ }
@@ -475,6 +486,8 @@ export function createLearningStore({ readJson, writeJson, appendAudit, archive 
       } : null
     };
     profile.sessions.push(sessionRecord);
+    // Keep the ACTIVE window bounded (decisions only ever consider recent history),
+    // but persist the full record to the long-term archive for retrieval.
     profile.sessions = profile.sessions.slice(-learnedSessionWindow);
     profile.thermal = summarizeThermalReliability(profile.sessions);
     await archiveAppend({ at: new Date().toISOString(), profileId, ...sessionRecord });
@@ -490,6 +503,7 @@ export function createLearningStore({ readJson, writeJson, appendAudit, archive 
     }
 
     const recent = profile.sessions.slice(-GUARDRAIL_WINDOW);
+    // Improvement #4: hardware bugchecks (BSODs) do not count as mode-attributable badness.
     const badCount = recent.filter((entry) => sessionIsModeBad(entry, BAD_SCORE)).length;
     const previouslyArmed = Boolean(profile.guardrail);
 

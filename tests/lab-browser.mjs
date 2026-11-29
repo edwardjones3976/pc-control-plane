@@ -1,3 +1,4 @@
+// Isolated browser checks: every Windows operation is replaced by an explicit fixture.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";

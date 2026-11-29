@@ -1,3 +1,6 @@
+// One-time, idempotent repair for learning records poisoned before executable
+// correlation was added on 2026-08-29. It only repairs sessions whose complete
+// crash list consists of the two locally verified unrelated helper failures.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

@@ -1,5 +1,9 @@
 <!DOCTYPE html>
-
+<!-- Performance Lab — the owner's chosen subpage for on-demand measurements:
+     frame delivery (flip model + click-to-photon), GPU thieves, interruptions
+     (focus-steal forensics + eco-cage), and the Hz / VRAM / drive-locality
+     buttons. Measurement-first: mutating tools run only from an explicit owner
+     click, with bounded inputs, protected-app guards, and reversible baselines. -->
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -63,7 +67,6 @@
     <p class="lab-sub">On-demand local tools. Measurements run only when requested; controls change only the setting you explicitly apply and keep a restore path.</p>
     <div class="lab-grid">
 
-
       <section class="lab-card">
         <h2>Network Recovery</h2>
         <label for="recovery-adapter">Physical network adapter</label>
@@ -79,7 +82,7 @@
         </details>
       </section>
 
-
+      <!-- -->
       <div class="lab-card mouse-card" id="mouse-card">
         <h2>Mouse Tuning</h2>
         <p class="hint">Quick local adjustments for the connected gaming mouse. Dragging is preview-only; Apply makes one short local call, then the helper exits.</p>
@@ -378,6 +381,8 @@
         return html || `<span class="good">Only the game held focus. No interruptions.</span>`;
       },
       "hz-check"(r) {
+        // Only the GAMING display's mismatch is a problem; a secondary run below
+        // its max is a deliberate, reasonable configuration (owner-confirmed).
         let html = `<span class="${r.displays.some((d) => d.concern) ? "bad" : "good"}">${esc(r.summary)}</span>\n`;
         for (const d of r.displays || []) {
           const tone = d.concern ? "bad" : d.mismatch ? "" : "good";
@@ -471,6 +476,6 @@
     });
     loadMouseControls();
   </script>
-
+  <!-- -->
 </body>
 </html>

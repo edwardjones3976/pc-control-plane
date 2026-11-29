@@ -1,3 +1,4 @@
+// Isolated UI acceptance: every API response is mocked; no Windows setting is changed.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";

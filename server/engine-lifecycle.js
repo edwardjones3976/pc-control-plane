@@ -1,3 +1,4 @@
+// Ownership stays held until accepted operations and background tasks drain.
 export function createEngineLifecycle({ acquire, listen, recover, start, stop, close, release }) {
   let phase = "stopped";
   let ownsLock = false;

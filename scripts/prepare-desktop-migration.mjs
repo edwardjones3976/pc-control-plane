@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+// These ledgers can affect execution eligibility; preserve them in the backup, not the active store.
 export const backupOnly = Object.freeze(["efficacy.json", "ml-decisions.json"]);
 export const portable = Object.freeze(["state.json", "desktop-comfort.json", "game-library.json", "learning.json",
   "relief-learning.json", "incident-learning.json", "health-sessions.json",

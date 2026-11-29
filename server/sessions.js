@@ -33,6 +33,10 @@ function compactProcesses(processes = [], limit = 50) {
     }));
 }
 
+// Session learning may only
+// consume a crash that policy correlated to this workload (or to the whole host)
+// and whose event timestamp falls inside this session. Previously every crash in
+// the rolling Windows event window was charged to every later session repeatedly.
 export function eventsDuringSession(session = {}, events = []) {
   const startedAt = Date.parse(String(session?.startedAt || ""));
   const endedAt = Date.parse(String(session?.endedAt || ""));
@@ -130,6 +134,8 @@ export async function endPriorityAppSessionRecord({ telemetry = null, policy = n
   return active;
 }
 
+// Attach captured frame stats to the active session so the score reflects
+// real smoothness. Called by the observer once PresentMon data is available.
 export async function attachFrameStats(frameStats) {
   if (!frameStats || frameStats.available === false) {
     return null;
@@ -151,6 +157,7 @@ export function scorePriorityAppSession(session, telemetry, policy) {
   if (policy?.health?.state === "Strained") score -= 20;
   score -= Math.min(30, Number(session.thermal?.penalty) || 0);
 
+  // Real frame data, when available, replaces proxies as the smoothness signal.
   const fs = session.frameStats;
   if (fs && fs.available) {
     if (Number.isFinite(fs.p1LowFps)) {

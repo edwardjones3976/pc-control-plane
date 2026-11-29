@@ -4,7 +4,7 @@ import { buildFailurePrevention } from "./failure-prevention.js";
 import { buildFailureProactivePrevention } from "./failure-proactive-prevention.js";
 import { buildFailureRemediation } from "./failure-remediation.js";
 import { appIdentityForProcess } from "./learning.js";
-import { MODE_BANDS } from "./power-adaptive.js";
+import { MODE_BANDS, normalizePowerControl } from "./power-adaptive.js";
 import { classifyThermalState, THERMAL_SEVERITY_RANK } from "./thermal-hierarchy.js";
 
 export function normalizeProcessName(name) {
@@ -19,6 +19,9 @@ export function getMode(modeId) {
   return modes.find((mode) => mode.id === modeId) || modes.find((mode) => mode.id === "balanced");
 }
 
+// Standby-aware memory pressure. Free physical memory alone over-reports, because
+// reclaimable standby cache counts as "used". Prefer the Available-based real
+// percentage when present so autonomy does not act on phantom exhaustion.
 export function effectiveRamUsedPct(system = {}) {
   const real = Number(system?.ramUsedRealPct);
   if (Number.isFinite(real)) return real;
@@ -74,6 +77,12 @@ function isProtectedReputationEntry(entry, modeId = "balanced") {
   return isProtectedProcess(label, modeId);
 }
 
+// Autonomous mode-selection. Returns the mode the system should run given the
+// detected workload, each with a human-readable reason. Overdrive is never
+// returned here — it is user-only. Priority order: extended user inactivity ->
+// heavy foreground workload (game vs compute) -> local agents -> foreground
+// context (media/docs) -> idle/active desktop baseline.
+// Agentic activity smoothing: hold dev/AI tools active across bursty low-CPU gaps.
 const AGENTIC_ACTIVITY_HOLD_MS = 25 * 1000;
 const AGENTIC_LOW_ACTIVE_PCT = 2.5;
 const AI_APP_PARTS = ["codex", "claude", "cursor", "ollama", "lmstudio", "lm studio", "continue", "copilot"];
@@ -123,6 +132,7 @@ export function sustainDevToolActivity(devToolHits = [], prevState = {}, nowMs =
 }
 
 export function classifyPriority(telemetry, state = {}) {
+  // Coerce null telemetry/state and wrap a lone process object from single-item JSON.
   telemetry = telemetry && typeof telemetry === "object" ? telemetry : {};
   state = state && typeof state === "object" ? state : {};
   const processes = Array.isArray(telemetry.processes)
@@ -149,15 +159,21 @@ export function classifyPriority(telemetry, state = {}) {
       : Number(process.cpuPct) >= DEV_TOOL_CPU_ACTIVE_PCT
   );
   const otherActiveDevTools = cpuActiveDevTools.filter((process) => normalizeProcessName(process.name) !== fgNameForAgentic).length;
+  // Distinct named AI models present (by name), regardless of each one's CPU use.
   const aiModelsPresent = aiModelParts.filter((part) =>
     devToolHits.some((process) => normalizeProcessName(process.name).includes(part))
   ).length;
+  // Foreground case (lower bar of 2): you are focused IN a dev tool AND at least one
   const foregroundAgentic = focusedDevTool && otherActiveDevTools >= 1;
   const backgroundAgentic = cpuActiveDevTools.length >= 3;
   const aiPairAgentic = aiModelsPresent >= 2 && cpuActiveDevTools.length >= 1;
+  // Owner spec 5: Agentic when
   const aiAppHits = devToolHits.filter((process) =>
     AI_APP_PARTS.some((part) => normalizeProcessName(process.name).includes(part))
   );
+  // Count distinct APPLICATIONS, not processes: a single AI app (Claude, Cursor,
+  // a browser-based agent) routinely spawns a dozen same-named child processes,
+  // and "two or more AI applications" must not be satisfied by one chatty app.
   const aiFamilyOf = (process) => {
     const n = normalizeProcessName(process.name);
     return AI_APP_PARTS.find((part) => n.includes(part)) || n;
@@ -172,6 +188,7 @@ export function classifyPriority(telemetry, state = {}) {
       )
       .map(aiFamilyOf)
   ).size;
+  // Track when AI tooling was last genuinely working, so Agentic can time out.
   const anyAgenticWork = aiAppsActive >= 1 || cpuActiveDevTools.length >= 1;
   if (Number.isFinite(nowMsForActivity)) {
     if (anyAgenticWork) {
@@ -182,6 +199,11 @@ export function classifyPriority(telemetry, state = {}) {
     && lastAgenticActiveMs != null
     && !anyAgenticWork
     && nowMsForActivity - lastAgenticActiveMs > AGENTIC_IDLE_EXIT_MS;
+  // Spec 5 has two arms, and they are deliberately ranked differently because the
+  // Claude desktop app is always resident here: an AI app that is genuinely WORKING
+  // outranks foreground media/browsing, while merely having two AI apps OPEN sits
+  // BELOW it (rung 5b) so watching YouTube with Codex idle still gets 100%
+  // Performance (spec 7) instead of being pinned in Agentic forever.
   const aiActiveAgentic = aiAppsActive >= 1 && !agenticIdleTooLong;
   const aiPresenceAgentic = aiAppsPresent >= 2 && !agenticIdleTooLong;
   const agenticActive = foregroundAgentic || backgroundAgentic || aiPairAgentic || aiActiveAgentic;
@@ -202,17 +224,27 @@ export function classifyPriority(telemetry, state = {}) {
     && (fullscreen || !foregroundName || !priorityName || priorityName === foregroundName);
   const hasVerdictLayer = Boolean(telemetry?.game);
   const gameName = verdict?.title || verdict?.name || priorityName || "the game";
+  // A confirmed game counts as "the workload" when it owns the foreground, or when the
+  // foreground probe cannot say otherwise. An identified game that is genuinely in the
+  // BACKGROUND (alt-tabbed to a browser) must not hold the machine in Competitive.
   const verdictForeground = Boolean(verdict)
     && (verdict.foreground === true || fullscreen || !foregroundName || verdict.name === foregroundName);
   const gameForeground = hasVerdictLayer ? verdictForeground : heuristicForeground;
+  // Learned, per-title: engage Competitive from launch, or wait until it is actually
+  // rendering? The COMPETITIVE PRIOR (game-library.js) means this only moves the timing
+  // -- never whether a game deserves Competitive at all.
   const engageBeforeActivity = telemetry?.game?.engageNow === true;
 
+  // Thermal picture. A live game uses the gaming thresholds (the owner runs an
+  // overclocked CPU and does not want mid-match interruptions), so "critical"
+  // here genuinely means extreme.
   const thermalState = classifyThermalState(telemetry, {
     modeId: state.modeId,
     foregroundActive: gameForeground,
     gamingSession: gameForeground
   });
 
+  // 1) GAMING COMES FIRST.
   if (gameForeground) {
     if (thermalState.severity === "critical") {
       return {
@@ -223,8 +255,18 @@ export function classifyPriority(telemetry, state = {}) {
         reason: `Game is active but temperature is extreme (${thermalState.summary}) — Conservative until it clears.`
       };
     }
+    // Idle in-game -> Competitive mode, lower in-band power tier. Two ways to be idle:
+    //   (a) the game itself is quiet: low GPU AND low CPU. The AND is the esports
+    //       safeguard — a CPU-bound shooter at moderate GPU is NOT idle.
+    //   (b) the USER has been away past the inactivity window. A game left
+    //       rendering while nobody is at the keyboard is still "foreground but
+    //       idle", so it rests inside Competitive rather than dropping to
+    //       Conservative.
     const userAway = telemetry?.input?.isExtendedIdle === true;
     const quiet = gpuUtil < 25 && cpuLoadPct < 25;
+    // Learned exception, launch window only: a title that historically reaches real
+    // play within seconds takes Competitive from launch instead of idling at Balanced
+    // through its menus. Being AWAY always outranks this — away is away.
     if (quiet && engageBeforeActivity && telemetry?.game?.preActivity === true && !userAway) {
       return {
         label: "Competitive Gaming Session",
@@ -248,6 +290,7 @@ export function classifyPriority(telemetry, state = {}) {
     return {
       label: "Competitive Gaming Session",
       modeHint: "competitive",
+      // An identified title is a stronger claim than "something fullscreen is busy".
       confidence: verdict ? 0.95 : 0.92,
       game: verdict || null,
       reason: verdict
@@ -256,31 +299,23 @@ export function classifyPriority(telemetry, state = {}) {
     };
   }
 
-  if (telemetry?.input?.isExtendedIdle === true) {
-    return {
-      label: "Extended Inactivity",
-      modeHint: "conservative",
-      confidence: 0.74,
-      posture: "inactivity",
-      reason: `No keyboard/mouse input for ${Math.round(Number(telemetry.input.idleMinutes) || 0)} minutes — using Conservative as an away/idle power state.`
-    };
-  }
-
-  const thermalPressure = THERMAL_SEVERITY_RANK[thermalState.severity] >= THERMAL_SEVERITY_RANK.hot;
-  const memoryPressure = ramUsed >= 85;
-  if (thermalPressure || memoryPressure) {
-    const why = thermalPressure
-      ? `temperature (${thermalState.summary})`
-      : `memory pressure (RAM ${Math.round(ramUsed)}%)`;
+  // Conservative is reserved for a live emergency, not inactivity or routine RAM use.
+  const thermalPressure = thermalState.severity === "critical";
+  if (thermalPressure) {
+    const why = `critical temperature (${thermalState.summary})`;
     return {
       label: "Cooling Down-throttle",
       modeHint: "conservative",
       confidence: 0.66,
+      // Critical safety bypasses discretionary band-first and mode dwell gates.
       posture: "cooling",
       reason: `Down-throttling to calm the PC and relieve ${why} — clocks/power lowered, running processes left untouched.`
     };
   }
 
+  // 4) SECOND LEVEL — Agentic Work. Engages on >=2 AI apps present or >=1 truly
+  //    active, and stays sticky while any AI/dev tool is still working. Prolonged
+  //    idleness of all AI tooling falls through to Balanced below (spec 5).
   if (
     agenticActive
     || (state.modeId === "agentic" && !agenticIdleTooLong && cpuActiveDevTools.length >= 1)
@@ -293,10 +328,15 @@ export function classifyPriority(telemetry, state = {}) {
     };
   }
 
+  // 5) 100% PERFORMANCE — active work that needs real memory/throughput: heavy
+  //    compute, memory-heavy media/browsing (YouTube, sports, heavy pages), or
+  //    multitasking across more than three foreground app windows.
   const heavy = classifyHeavyForegroundLoad(telemetry, {
     computeApp,
     priorityRunning,
     priorityCpu,
+    // The collector does not always carry memory on priorityApp.process; fall back to
+    // the process table entry for the same app.
     priorityRamMB: Number(priorityProc.workingSetMB)
       || (priorityName ? sumProcessRamMB(telemetry, [priorityName]) : 0),
     priorityName,
@@ -306,6 +346,9 @@ export function classifyPriority(telemetry, state = {}) {
     return heavy;
   }
 
+  // 5b) Spec 5, weaker arm: two or more AI applications simply OPEN in the
+  //     background (none actively working, and nothing else claimed the
+  //     foreground above) still puts the machine in the Agentic posture.
   if (aiPresenceAgentic) {
     return {
       label: "Agentic Work",
@@ -315,11 +358,13 @@ export function classifyPriority(telemetry, state = {}) {
     };
   }
 
+  // 6) Foreground context: focused document/work app -> Balanced daily driver.
   const context = classifyForegroundContext(telemetry);
   if (context) {
     return context;
   }
 
+  // 7) No dominant workload: Balanced is the autonomous default.
   if (cpuLoadPct <= 12) {
     return {
       label: "Idle Desktop",
@@ -336,6 +381,7 @@ export function classifyPriority(telemetry, state = {}) {
   };
 }
 
+// Owner spec 7: 100%
 export function classifyHeavyForegroundLoad(telemetry = {}, {
   computeApp = false,
   priorityRunning = false,
@@ -348,6 +394,7 @@ export function classifyHeavyForegroundLoad(telemetry = {}, {
   const name = normalizeProcessName(fg.name);
   const title = String(fg.title || "").toLowerCase();
 
+  // Named CPU-bound compute/creative work, or a nameless workload pinning the CPU.
   if (priorityRunning && computeApp) {
     return {
       label: "Heavy Compute",
@@ -370,6 +417,7 @@ export function classifyHeavyForegroundLoad(telemetry = {}, {
   const videoTitle = VIDEO_TITLE_HINTS.some((hint) => title.includes(hint));
   const browserRamMB = sumProcessRamMB(telemetry, BROWSER_APPS);
 
+  // Watching video / sports — a real, active media session.
   if ((isMediaPlayer || (isBrowser && videoTitle)) && (gpuUtil >= 8 || browserRamMB >= 1500 || fg.fullscreen)) {
     return {
       label: "Media / Video",
@@ -378,6 +426,7 @@ export function classifyHeavyForegroundLoad(telemetry = {}, {
       reason: `Active video playback in focus (${fg.name || "player"}) — 100% Performance for smooth, memory-hungry playback.`
     };
   }
+  // Heavy browsing: many/large tabs.
   if (isBrowser && browserRamMB >= 2500) {
     return {
       label: "Heavy Browsing",
@@ -386,6 +435,7 @@ export function classifyHeavyForegroundLoad(telemetry = {}, {
       reason: `Browser using ${Math.round(browserRamMB)} MB in the foreground — 100% Performance for heavy pages.`
     };
   }
+  // Multitasking: more than three application windows open in the foreground set.
   const windows = Number(fg.visibleWindows);
   if (Number.isFinite(windows) && windows > 3) {
     return {
@@ -395,6 +445,8 @@ export function classifyHeavyForegroundLoad(telemetry = {}, {
       reason: `${windows} application windows in use — 100% Performance for multitasking headroom.`
     };
   }
+  // An active foreground application holding significant memory (spec 7:
+  // "activities that are active and require significant memory").
   if (priorityRunning && Number(priorityRamMB) >= 1500) {
     return {
       label: "Heavy Foreground Work",
@@ -406,6 +458,7 @@ export function classifyHeavyForegroundLoad(telemetry = {}, {
   return null;
 }
 
+// Total working set (MB) of the named app family, used to spot memory-heavy use.
 function sumProcessRamMB(telemetry = {}, parts = []) {
   const processes = Array.isArray(telemetry?.processes) ? telemetry.processes : [];
   let total = 0;
@@ -424,8 +477,14 @@ const PRODUCTIVITY_APPS = [
   "winword", "excel", "powerpnt", "onenote", "outlook", "acrobat", "acrord32",
   "notepad", "wordpad", "obsidian", "notion", "code", "sumatrapdf", "foxit"
 ];
+// Video site/title hints that indicate the browser is in a watching context.
 const VIDEO_TITLE_HINTS = ["youtube", "netflix", "twitch", "hulu", "disney+", "prime video", "vimeo", "- vlc", "hbo max", "crunchyroll"];
 
+// CPU-bound compute / creative apps. When one of these is the heavy foreground
+// workload (and the GPU is not the bottleneck), the system favors 100% Performance
+// rather than the gaming-tuned Competitive profile. Note: agent/dev runtimes
+// (node, python, docker, codex, claude, vscode) are intentionally NOT here — they
+// route to Agentic Work instead.
 const COMPUTE_APPS = [
   "handbrake", "ffmpeg", "blender", "premiere", "afterfx", "aftereffects", "resolve", "davinci", "vegas", "topaz",
   "obs64", "obs", "cinebench", "prime95", "aida64", "y-cruncher", "ycruncher",
@@ -444,6 +503,7 @@ function classifyForegroundContext(telemetry) {
   const title = String(fg.title || "").toLowerCase();
   const gpuUtil = Number(telemetry?.gpu?.utilizationPct) || 0;
 
+  // Dedicated media players, or a fullscreen browser on a known video site.
   const isMediaPlayer = MEDIA_PLAYER_APPS.some((app) => name.includes(app) || title.includes(app));
   const isBrowser = BROWSER_APPS.some((app) => name.includes(app));
   const browserVideo = isBrowser && VIDEO_TITLE_HINTS.some((hint) => title.includes(hint));
@@ -458,6 +518,8 @@ function classifyForegroundContext(telemetry) {
     };
   }
 
+  // Office / study apps in focus, no heavier workload detected. Balanced is the
+  // default posture; Conservative is reserved for genuine thermal/memory cooling.
   const isProductivity = PRODUCTIVITY_APPS.some((app) => name.includes(app));
   if (isProductivity) {
     return {
@@ -471,6 +533,8 @@ function classifyForegroundContext(telemetry) {
   return null;
 }
 
+// Band-first autonomy. The in-mode adaptive power band (the 01-05 power levels)
+// is the PRIMARY lever; switching modes is the SECONDARY/escalation lever. When
 export function preferBandBeforeModeSwitch({
   posture = "context",
   currentMode = null,
@@ -484,9 +548,11 @@ export function preferBandBeforeModeSwitch({
   if (!target || target === currentMode) {
     return { switchMode: false, reason: "no mode change requested" };
   }
+  // Safety always switches — band-first never delays crash/critical/Strained cooling.
   if (isSafety) {
     return { switchMode: true, reason: "safety downshift takes priority over the in-mode band" };
   }
+  // Only discretionary cooling and recovery switches are gated; context changes switch now.
   if (!["cooling", "recovery"].includes(posture)) {
     return { switchMode: true, reason: "workload/context change — mode switch is the right lever" };
   }
@@ -534,6 +600,7 @@ function buildBandFirstRecoveryHint({
   telemetry,
   crashRecovery
 } = {}) {
+  // Owner preference: when the autonomous system decides a higher mode fits the
   if (process.env.PC_CONTROL_BAND_FIRST_RECOVERY !== "1") {
     return { active: false };
   }
@@ -569,11 +636,18 @@ export function evaluateHealth(telemetry, options = {}) {
   const system = telemetry?.system || {};
   const gpu = telemetry?.gpu || {};
   const gamingSession = options.gamingSession === true;
+  // Pass through the gaming-session flag so the installed 5950X uses its
+  // CPU-only 89.25/92.4/94.5 C gaming curve while the other components stay unchanged.
   const thermalState = classifyThermalState(telemetry, options);
   const eventAnalysis = analyzeEvents(telemetry?.recentEvents || [], telemetry);
   const networkHealth = analyzeNetworkHealth(telemetry);
+  // evaluateHealth dropped the
   const powerSystem = analyzePowerSystem(telemetry, options.modeId || "balanced");
 
+  // A high CPU/GPU reading is
+  // expected during active play. It remains visible in telemetry, but is not itself a
+  // health fault that can eject Competitive; temperatures, RAM pressure, correlated
+  // crashes, and hardware/driver evidence retain their normal safety authority.
   if (Number(system.cpuLoadPct) >= 90 && !gamingSession) {
     reasons.push(`CPU load is high at ${system.cpuLoadPct}%.`);
   }
@@ -609,6 +683,9 @@ export function evaluateHealth(telemetry, options = {}) {
   if (reasons.length === 0) {
     return { state: "Stable", tone: "green", reasons: ["No immediate telemetry strain detected."] };
   }
+  // During a game, unrelated app/service advisories may make the dashboard Warm,
+  // but only correlated/system-wide crash evidence (or the hard checks above) may
+  // turn that advisory count into Strained mode authority.
   if (
     gamingSession &&
     eventAnalysis.recentActionableCrashSignals.length === 0 &&
@@ -622,6 +699,9 @@ export function evaluateHealth(telemetry, options = {}) {
   return { state: "Strained", tone: "red", reasons };
 }
 
+// Common Windows bugcheck (stop) codes -> human name. The control plane decodes
+// these so it can explain a crash and route it safely; it only ever PRESERVES
+// evidence and advises. It never changes drivers, firmware, or RAM timings.
 const BUGCHECK_NAMES = Object.freeze({
   "0xa": "IRQL_NOT_LESS_OR_EQUAL",
   "0x1a": "MEMORY_MANAGEMENT",
@@ -640,7 +720,11 @@ const BUGCHECK_NAMES = Object.freeze({
   "0x133": "DPC_WATCHDOG_VIOLATION",
   "0x139": "KERNEL_SECURITY_CHECK_FAILURE"
 });
+// Hardware-class stop codes (CPU/memory/bus machine-check, clock); strongly imply
+// a hardware or stability problem rather than a single misbehaving app.
 const HARDWARE_BUGCHECKS = new Set(["0x124", "0x9c", "0x101"]);
+// Access-violation / memory-management class: classically a driver fault OR
+// unstable/failing RAM (on Ryzen, often an aggressive EXPO/XMP memory profile).
 const MEMORY_DRIVER_BUGCHECKS = new Set(["0x1a", "0x50", "0x1e", "0x3b", "0x7e", "0xa", "0xd1"]);
 
 export function decodeBugcheck(message) {
@@ -667,6 +751,9 @@ export function classifySystemEvent(event) {
   const message = String(event.message || "");
   const id = Number(event.id);
   const level = String(event.level || "").toLowerCase();
+  // An arbitrary fault offset (or a different exception such as 0xc0000409) is not
+  // an access violation. The old generic hex matcher mislabeled OneDrive and NVIDIA
+  // helper failures as foreground-game crashes.
   const hasAccessViolationPattern = /exception[_\s-]*access[_\s-]*violation|read(?:ing)?\s+address|0xc0000005|c0000005|access violation/i.test(message);
   const applicationName = (
     message.match(/faulting application name:\s*([^,\r\n]*?\.exe)\b/i)?.[1] ||
@@ -857,9 +944,7 @@ function getCrashRecoveryMode(currentModeId, eventAnalysis) {
   if (["competitive", "agentic", "performance", "overdrive"].includes(currentModeId)) {
     return "balanced";
   }
-  if (currentModeId === "balanced") {
-    return "conservative";
-  }
+  // A recent crash is not a repeating instruction to descend another mode.
   return null;
 }
 
@@ -893,6 +978,9 @@ function correlateActiveWorkloadCrash(analysis, telemetry = {}) {
 }
 
 export function analyzeEvents(events = [], telemetry = {}) {
+  // Be tolerant of upstream shape: PowerShell ConvertTo-Json serializes a
+  // single-element collection as one object, not an array, so recentEvents can
+  // arrive as a lone object. Coerce to an array so .map never throws.
   const list = Array.isArray(events) ? events : (events == null ? [] : [events]);
   const enriched = list.map((event) => {
     const classified = classifySystemEvent(event);
@@ -1322,6 +1410,8 @@ export function findOffenders(telemetry, modeId = "balanced", appReputation = nu
 
 export function evaluatePolicy(telemetry, state = {}) {
   const mode = getMode(state.modeId);
+  // Active competitive gaming session: use the installed 5950X's CPU-only
+  // 89.25/92.4/94.5 C graduated curve. GPU/VRAM/storage keep their normal thresholds.
   const gamingSession = mode.id === "competitive" && Boolean(telemetry?.priorityApp?.running);
   const thermalState = classifyThermalState(telemetry, {
     modeId: mode.id,
@@ -1497,6 +1587,7 @@ export function evaluatePolicy(telemetry, state = {}) {
 
   return {
     mode,
+    powerControl: normalizePowerControl(state.powerControl),
     priority,
     health,
     crashRecovery,

@@ -1,3 +1,9 @@
+// ml-optimizer.js - north-star Level 5 optimizer layer.
+//
+// This is the broader "unconstrained reasoning, constrained execution" layer:
+// it can generate hypotheses and bounded experiments across the observed PC
+// state, but every executable experiment must still map to the deterministic
+// safe-action registry and the Level 5 execution gate.
 
 import { ML_SAFE_ACTION_REGISTRY } from "./ml-action-registry.js";
 

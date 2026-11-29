@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC Control Plane: Power Control Contract</title>
+<style>body{font:16px/1.6 "Segoe UI",sans-serif;max-width:900px;margin:40px auto;padding:0 24px;color:#182126}h1{font-size:28px}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:10px;border-bottom:1px solid #ccd4da}code{overflow-wrap:anywhere}</style>
+<h1>Power Control Contract</h1>
+<p>Owner direction, November 20, 2026: Conservative and emergency power saving
+are not routine idle states. This supersedes earlier inactivity and ordinary
+memory-pressure instructions that automatically selected Conservative.</p>
+<h2>Decision order</h2>
+<ol><li>Live emergency protection remains authoritative. Thermal thresholds and
+the existing sensor calibration are unchanged.</li>
+<li>A persistent user mode lock prevents discretionary mode changes. A manual
+mode change moves an existing lock to the new mode. Emergency exit does not
+automatically re-enter user-only Overdrive.</li>
+<li>A manually selected power level is retained per mode, inside that mode's
+declared band. Automatic clears that selection without unlocking the mode.</li>
+<li>Automatic ordinary operation uses at least 03 Balanced in normal modes.
+01/02 remain available for explicit user selection where allowed, or emergency
+cooling. Inactivity and routine RAM usage alone do not authorize low-power mode.</li>
+<li>Learning and normal demand operate within those boundaries.</li></ol>
+<h2>Requested is not applied</h2>
+<p>The API rejects invalid levels and stale mode selections. Saving a selection
+is pending work, not Windows confirmation. A successful power-plan apply requires
+active-scheme readback. A failed mode apply must not update the saved mode or
+produce a success audit entry. Mode controls and power convergence share a
+serialized mutation queue and convergence rejects stale control snapshots.</p>
+<p>All settings read-modify-write paths share that queue, including learning
+settings and the legacy Apply Plan route. State files are flushed to a temporary
+file and renamed atomically. An existing unreadable settings file pauses
+automatic work instead of replacing a saved lock with defaults.</p>
+<p>After an emergency clears, a signed-out worker can return from unselected
+Conservative to the saved non-Overdrive lock or Balanced without inferring a
+foreground workload. That recovery does not wait for Conservative's power band
+to be exhausted; the normal stability check still applies. Panic Restore clears
+the Balanced manual power preference only after Windows confirms the restore.</p>
+<h2>UI and storage</h2>
+<p><code>POST /api/power/control</code> uses the existing authenticated local
+control boundary. Body: active <code>modeId</code>, optional boolean
+<code>locked</code>, optional integer zero-based <code>tier</code> or
+<code>null</code> for Automatic. At least one change is required.
+<code>state.powerControl</code> retains <code>lockedMode</code> and
+<code>selectedTiers</code>. Yellow level controls distinguish requested selection
+from the actual Windows plan.</p>
+<h2>Safety and release limits</h2>
+<p>No process killing, input-device changes, firmware, voltage, driver, or fan
+control is added. This is not a guarantee against hardware or Windows crashes.
+Source tests, packaged tests, deployment, and live acceptance are separate gates.
+No production signing or installer qualification is implied by a local build.</p>
+</html>

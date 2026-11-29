@@ -131,17 +131,31 @@ internal static class Program
             return;
         }
         using var instance = new Mutex(true, @"Local\PCControlPlane.DesktopPreview", out var first);
-        if (!first) { MessageBox.Show("Open PC Control Plane from the notification area."); return; }
+        bool startInTray = Array.Exists(args, arg => arg == "--tray");
+        const string openSignalName = @"Local\PCControlPlane.DesktopPreview.Open";
+        if (!first)
+        {
+            if (!startInTray)
+            {
+                try { using var existing = EventWaitHandle.OpenExisting(openSignalName); existing.Set(); }
+                catch (WaitHandleCannotBeOpenedException) { MessageBox.Show("Open the running PC Control Plane preview from the notification area."); }
+                catch (UnauthorizedAccessException) { MessageBox.Show("The running preview belongs to another security context."); }
+            }
+            return;
+        }
+        using var openSignal = new EventWaitHandle(false, EventResetMode.AutoReset, openSignalName);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        using var emblem = AppEmblem.Tray();
         using var tray = new Forms.NotifyIcon
         {
-            Icon = System.Drawing.SystemIcons.Application,
+            Icon = emblem,
             Text = "PC Control Plane preview",
             ContextMenuStrip = new Forms.ContextMenuStrip()
         };
         Window? window = null;
         void Open()
         {
+            if (app.Dispatcher.HasShutdownStarted) return;
             if (window != null)
             {
                 if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
@@ -152,6 +166,10 @@ internal static class Program
             window.Closed += (_, _) => window = null;
             window.Show();
         }
+        var reopen = ThreadPool.RegisterWaitForSingleObject(openSignal, (_, _) =>
+        {
+            if (!app.Dispatcher.HasShutdownStarted) app.Dispatcher.BeginInvoke((Action)Open);
+        }, null, Timeout.Infinite, false);
         tray.ContextMenuStrip.Items.Add("Open PC Control Plane", null, (_, _) => Open());
         var statusItem = tray.ContextMenuStrip.Items.Add("Check engine status");
         statusItem.Click += async (_, _) =>
@@ -171,6 +189,7 @@ internal static class Program
             statusItem.Enabled = true;
             tray.ShowBalloonTip(4000, "PC Control Plane", result, Forms.ToolTipIcon.Info);
         };
+        ResidencyMenu.Attach(tray.ContextMenuStrip, Offline);
         tray.ContextMenuStrip.Items.Add("Exit desktop preview", null, (_, _) => { window?.Close(); app.Shutdown(); });
         tray.DoubleClick += (_, _) => Open();
         using var workerStop = new CancellationTokenSource();
@@ -178,12 +197,13 @@ internal static class Program
         try
         {
             tray.Visible = true;
-            Open();
+            if (!startInTray) Open();
             app.Run();
         }
         finally
         {
             tray.Visible = false;
+            reopen.Unregister(null);
             workerStop.Cancel();
             try { worker.GetAwaiter().GetResult(); }
             catch (OperationCanceledException) when (workerStop.IsCancellationRequested) { }
@@ -193,7 +213,8 @@ internal static class Program
 
     private static Window CreateWindow()
     {
-        var window = new Window { Title = "PC Control Plane", Width = 1220, Height = 800, MinWidth = 640, MinHeight = 460 };
+        var window = new Window { Title = "PC Control Plane - Desktop Preview", Icon = AppEmblem.Window(),
+            Width = 1220, Height = 800, MinWidth = 640, MinHeight = 460 };
         var root = new DockPanel();
         var nav = new StackPanel { Width = 172, Margin = new Thickness(12) };
         DockPanel.SetDock(nav, Dock.Left);
@@ -586,7 +607,7 @@ internal static class Program
             window.Opacity = 0;
             window.Loaded += (_, _) => Browse("/");
         }
-        else Native("Overview", Offline ? "Offline desktop preview. Controls cannot change Windows settings." : "Desktop preview. Your existing PC Control Plane owns monitoring and automation. Embedded views are read-only.");
+        else window.Loaded += (_, _) => Browse("/");
         return window;
     }
 

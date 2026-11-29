@@ -1,3 +1,4 @@
+// Desktop Comfort scheduling and state; Windows effects are injected by system.js.
 import { isDayAt, scheduleFor, validZone } from "../public/comfort-model.js";
 export const comfortDefaults = Object.freeze({ enabled: false, day: "07:00", evening: "20:00", strength: 85, override: null });
 const validTime = (value) => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
@@ -90,6 +91,7 @@ export function createComfortController(deps) {
       return;
     }
     pendingReason = "applying";
+    // Release tint first when leaving Evening, including explicit Off.
     if (!wanted.strength) await deps.setWarmth(0);
     if (wanted.theme !== applied.theme || !applied.verifiedAt) {
       await deps.setTheme(wanted.theme);

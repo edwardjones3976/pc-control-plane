@@ -223,14 +223,13 @@ test("simultaneous independent processes elect exactly one owner", { timeout: 15
   assert.equal(await readSingleInstanceLock({ file }), null);
 }));
 
-test("public preview blocks startup and retains explicit isolated coverage", async () => {
+test("launcher and suite keep safe production defaults and calibrated thresholds", async () => {
   const read = (file) => fs.readFile(new URL(file, import.meta.url), "utf8");
-  await assert.rejects(read("../Start PC Control Plane.bat"), { code: "ENOENT" });
-  assert.match(await read("../server/index.js"), /Source preview only/);
   const pkg = JSON.parse(await read("../package.json"));
   assert.equal(pkg.scripts.start, "node server/index.js");
-  assert.equal(pkg.scripts.dev, undefined);
-  for (const name of ["public-export", "lab-recovery", "network-quality", "engine-lifecycle"]) assert.ok(pkg.scripts.test.includes(`${name}.test.js`));
+  for (const name of ["lab-recovery", "network-quality", "engine-lifecycle"]) assert.ok(pkg.scripts.test.includes(`${name}.test.js`));
+  const { GAMING_CPU_THERMAL } = await import("../server/thermal-hierarchy.js");
+  assert.deepEqual([GAMING_CPU_THERMAL.warm, GAMING_CPU_THERMAL.hot, GAMING_CPU_THERMAL.critical], [89.25, 92.4, 94.5]);
   const system = await read("../server/system.js");
   assert.match(system, /trackObserverTask\(relieveCpu/);
   assert.match(system, /if \(interactiveDesktop\) trackObserverTask\(tickDesktopComfort/);

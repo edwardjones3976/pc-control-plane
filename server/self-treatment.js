@@ -1,3 +1,8 @@
+// self-treatment.js - deterministic cures for the control plane's own faults.
+//
+// This is deliberately not self-modifying code. The learner may choose only from
+// this small registry of safe, reversible internal repairs, then verify whether
+// the recurring self-health signature stopped repeating. Failed cures back off.
 
 const MAX_CURES = 12;
 const MAX_SAMPLES = 12;

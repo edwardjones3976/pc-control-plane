@@ -1,3 +1,7 @@
+// ml-action-registry.js - deterministic execution shield for Level 5 autonomy.
+//
+// The governor may not create actions. This registry maps ranked governor
+// choices to existing safe handlers only. Each handler keeps its own gates.
 
 export const ML_EXECUTION_SCHEMA = "pc-control-plane-ml-execution-gate/v1";
 

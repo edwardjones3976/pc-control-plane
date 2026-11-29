@@ -1,8 +1,12 @@
+// context-sessions.js tracks non-intensive contexts so every mode accrues
+// outcome history, not only competitive gaming sessions.
 import fs from "node:fs/promises";
 import { contextSessionsPath, dataDir } from "./config.js";
 import { actionableCrashesDuringSession } from "./sessions.js";
 import { finalizeThermalOutcome, updateThermalOutcome } from "./thermal-hierarchy.js";
 
+// Labels we track as their own sessions, mapped to the learning profile id.
+// Competitive gaming sessions are tracked by sessions.js.
 const TRACKED = {
   "Agentic Work": "agentic",
   "Media / Video": "balanced",
@@ -96,12 +100,14 @@ export async function sampleContextSessionThermals({ telemetry = null } = {}) {
 }
 
 export function scoreContextSession(session, telemetry, policy) {
+  // Generic, profile-agnostic smoothness/stability score (0-100).
   let score = 100;
   score -= Math.min(60, (session.crashes?.length || 0) * 30);
   score -= Math.min(20, (policy?.offenders?.length || 0) * 4);
   if (policy?.health?.state === "Strained") score -= 25;
   else if (policy?.health?.state === "Warm") score -= 8;
   score -= Math.min(30, Number(session.thermal?.penalty) || 0);
+  // Brief contexts carry less weight but still count once established.
   return Math.max(0, score);
 }
 
@@ -125,6 +131,8 @@ export async function endContextSession({ telemetry = null, policy = null } = {}
   active.outcomeScore = scoreContextSession(active, telemetry, policy);
   active.status = active.crashes.length ? "needs-review" : "completed";
   await writeFile(sessions.slice(-30));
+  // Sessions shorter than 20s are too noisy to learn from; record but don't
+  // feed learning (the observer checks this flag).
   active.tooShortToLearn = active.durationSeconds < 20;
   return active;
 }

@@ -1,3 +1,10 @@
+// offenders.js — advisory offender tracking.
+// The current health policy does not automatically lower priority, suspend, or
+// close processes. It records contention so the UI can explain input stutter
+// without constraining the rest of the system.
+//
+// Older suspension records are still resumable so systems previously touched
+// by older builds can be returned to normal.
 import path from "node:path";
 import { dataDir } from "./config.js";
 import { appendAudit, readJson, runPowerShell, writeJson } from "./system.js";
@@ -6,6 +13,9 @@ const suspendedPath = path.join(dataDir, "suspended-offenders.json");
 const ladder = new Map(); // pid -> { name, sightings, stage, strikes, lastActionAt }
 const STAGE_LABELS = ["observe"];
 
+// Defense-in-depth: the executor maintains its own never-touch list even if
+// the upstream classifier mislabels something as an offender. System-critical
+// processes and the active priority app are never acted on, period.
 const NEVER_TOUCH_NAMES = new Set([
   "memory compression",
   "system",
@@ -34,6 +44,7 @@ function isNeverTouch(process, telemetry) {
   if (Number(process.pid) <= 100) {
     return true;
   }
+  // Never act on the active high-load workload itself.
   const priorityPid = Number(telemetry?.priorityApp?.process?.pid);
   if (Number.isFinite(priorityPid) && Number(process.pid) === priorityPid) {
     return true;
@@ -58,6 +69,7 @@ async function writeSuspendedRegistry(suspended) {
   await writeJson(suspendedPath, { schema: "pc-control-plane-suspended/v1", updatedAt: new Date().toISOString(), suspended });
 }
 
+// Single-quoted in PowerShell so the inner double quotes need no escaping.
 const NT_RESUME_SIG =
   '[DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr handle);';
 
@@ -108,6 +120,7 @@ export async function resumeAllSuspended(reason = "restore") {
     const result = await resumeProcess(item.pid);
     const processGone = result.alive === false || /cannot find a process/i.test(String(result.error || ""));
     if (result.ok || processGone) {
+      // Resumed, or the process is already gone — either way it's settled.
       resumed.push(item);
       if (result.ok && item.priorityBefore && item.priorityBefore !== "BelowNormal") {
         await runPowerShell(

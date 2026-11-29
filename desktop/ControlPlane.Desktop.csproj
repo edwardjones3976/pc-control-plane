@@ -7,9 +7,12 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <AssemblyName>PCControlPlane</AssemblyName>
+    <ApplicationIcon>Assets/pcp.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tests/**/*.cs" />
+    <Compile Remove="residency-tests/**/*.cs" />
+    <EmbeddedResource Include="Assets/pcp.ico" LogicalName="PCControlPlane.Emblem" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
     <Content Include="../public/**/*" Link="public/%(RecursiveDir)%(Filename)%(Extension)"

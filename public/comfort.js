@@ -109,6 +109,7 @@ function controls() {
   $("comfort-locate").disabled = !state || locating;
   latitude.required = longitude.required = scheduleMode.value === "solar";
   $("comfort-save").disabled = blocked || !dirtySchedule;
+  // Warmth stays editable during its own operation; later values replace the pending value.
   strength.disabled = !state || uncertain || Boolean(state.busy) || autoplay.checked;
   amplifier.disabled = strength.disabled || warmth < 100;
   autoplay.disabled = !state;
@@ -245,7 +246,6 @@ function submitWarmth() {
     void apply({ action: "strength", strength: value });
   }
 }
-
 
 window.addEventListener("pointerup", () => { if (dragging) { dragging = false; submitWarmth(); } });
 window.addEventListener("pointercancel", () => { if (dragging) { dragging = false; submitWarmth(); } });

@@ -1,3 +1,15 @@
+// attribution.js — root-cause attribution for memory/CPU pressure.
+//
+// Pure + advisory. It turns "RAM/CPU is high" into "process X is the cause" by
+// ranking the heaviest processes and recognizing two failure shapes:
+//   - duplicate/runaway: the same app spawned many times, each holding a lot of
+//     committed memory (the exact 170 GB edge_engine signature);
+//   - leak-like: one process whose committed memory far exceeds its resident
+//     working set — memory a working-set trim can never reclaim.
+//
+// It NEVER kills, suspends, or constrains anything. Protected/agentic tooling is
+// flagged so the system never suggests stopping it autonomously; any "stop the
+// extra copies" suggestion is advice for the user, not an action.
 
 export const ATTRIBUTION_TUNING = Object.freeze({
   leakPrivateMB: 3000,     // a single process committing at least this much...
@@ -29,6 +41,7 @@ export function attributeResourcePressure({ processes = [], isProtected = () => 
 
   const suspects = [];
 
+  // Duplicate / runaway: group by normalized name + path.
   const groups = new Map();
   for (const p of procs) {
     const key = `${p.name.toLowerCase()}|${(p.path || "").toLowerCase()}`;
@@ -57,6 +70,7 @@ export function attributeResourcePressure({ processes = [], isProtected = () => 
 
   const duplicateNames = new Set(suspects.map((s) => s.name.toLowerCase()));
 
+  // Leak-like: a single process committing far more than is resident.
   for (const p of byPrivate) {
     if (duplicateNames.has(p.name.toLowerCase())) continue;
     if (p.privateMB >= t.leakPrivateMB && p.workingSetMB > 0 && p.privateMB >= p.workingSetMB * t.leakRatio) {

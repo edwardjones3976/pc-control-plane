@@ -1,14 +1,15 @@
+// Keep stable DOM when a live sample does not change the displayed value.
 const markup = new WeakMap();
 
 export function monitoringState({ receivedAt = 0, failed = false, cached = false, observerRunning, superseded = false }, now = Date.now()) {
   if (superseded) return { kind: "inactive", label: "Inactive", readings: "Paused", message: "Another window has control.", retry: false };
   if (!receivedAt) return failed
-    ? { kind: "offline", label: "Unavailable", readings: "Waiting", message: "Cannot reach PC Control Plane. No readings have been received.", retry: true }
-    : { kind: "connecting", label: "Connecting", readings: "Waiting", message: "Waiting for the first readings.", retry: false };
-  if (failed) return { kind: "offline", label: "Reconnecting", readings: "Last readings", message: "Updates were interrupted. Last readings are retained; current conditions are not confirmed.", retry: true };
-  if (now - receivedAt > 20000) return { kind: "stale", label: "Updates delayed", readings: "Last readings", message: "No recent updates. Last readings are retained; current conditions are not confirmed.", retry: true };
-  if (cached) return { kind: "cached", label: "Connected", readings: "Cached", message: "The engine returned cached readings. Some sensors may not be current.", retry: true };
-  if (observerRunning === false) return { kind: "paused", label: "Monitor paused", readings: "Received", message: "Connected, but the autonomous observer is not running.", retry: false };
+    ? { kind: "offline", label: "Unavailable", readings: "No data", message: "Cannot reach PC Control Plane on this host. No readings yet — use Retry when the service is up.", retry: true }
+    : { kind: "connecting", label: "Connecting", readings: "No data", message: "Connecting to PC Control Plane. First readings will appear here.", retry: false };
+  if (failed) return { kind: "offline", label: "Reconnecting", readings: "Last readings", message: "Updates interrupted. Showing last readings only — current conditions are not confirmed. Retry to resume.", retry: true };
+  if (now - receivedAt > 20000) return { kind: "stale", label: "Updates delayed", readings: "Last readings", message: "No recent updates. Showing last readings only — current conditions are not confirmed.", retry: true };
+  if (cached) return { kind: "cached", label: "Connected", readings: "Cached", message: "Cached readings from the engine. Some sensors may lag current hardware state.", retry: true };
+  if (observerRunning === false) return { kind: "paused", label: "Monitor paused", readings: "Received", message: "Connected, but the autonomous observer is paused.", retry: false };
   return { kind: "live", label: "Connected", readings: "Live", message: "", retry: false };
 }
 
@@ -19,6 +20,7 @@ export function setMarkup(element, html) {
   return true;
 }
 
+// A forced read queues behind a normal read, but concurrent callers share it.
 export function createRefreshGate(read) {
   let active = null;
   let activeFresh = false;

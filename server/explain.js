@@ -1,4 +1,5 @@
-
+// explain.js — read-only Why presenter and what-if simulator.
+// Pure: no I/O, no mutation, no side effects; describes decisions already made.
 import { classifyPriority, getMode } from "./policy.js";
 import {
   computeAdaptiveTarget,
@@ -8,6 +9,9 @@ import {
   POWER_LADDER
 } from "./power-adaptive.js";
 
+// Demand thresholds mirrored from power-adaptive so the explanation can state
+// the actual numbers that would move the band. Kept in one place here and
+// asserted against the resolver in tests so they cannot silently drift.
 export const EXPLAIN_DEMAND = Object.freeze({ moderate: 55, high: 80, veryHigh: 90 });
 
 function pct(value) {
@@ -19,6 +23,9 @@ function planLabel(tier) {
   return POWER_LADDER[tier] || null;
 }
 
+// ---------------------------------------------------------------------------
+// 1) WHY THIS MODE
+// ---------------------------------------------------------------------------
 export function explainMode({ policy = {}, state = {} } = {}) {
   const currentId = state.modeId || policy.mode?.id || "balanced";
   const current = getMode(currentId);
@@ -45,6 +52,9 @@ export function explainMode({ policy = {}, state = {} } = {}) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// 2) WHY THIS POWER BAND
+// ---------------------------------------------------------------------------
 export function explainBand({ adaptivePower = null, state = {} } = {}) {
   if (!adaptivePower) {
     return { plan: null, tier: null, why: "The adaptive resolver has not produced a target yet.", guard: null, band: null };
@@ -69,9 +79,26 @@ export function explainBand({ adaptivePower = null, state = {} } = {}) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// 3) WHAT IS HOLDING IT HERE (active brakes)
+// ---------------------------------------------------------------------------
 export function explainHolds({ adaptivePower = null, policy = {}, state = {}, overdriveLock = null } = {}) {
   const holds = [];
   const guard = adaptivePower?.guard || null;
+  if (state.powerControl?.lockedMode) {
+    holds.push({
+      id: "mode-lock", label: "Mode locked",
+      detail: `You locked ${getMode(state.powerControl.lockedMode).label}. Only emergency protection may temporarily override it.`,
+      severity: "info", clearsBy: "user"
+    });
+  }
+  if (adaptivePower?.manualSelection) {
+    holds.push({
+      id: "power-selection", label: "Power level selected",
+      detail: "Your selected level takes priority over learning. Actual Windows readback is shown separately; thermal protection remains active.",
+      severity: "info", clearsBy: "user"
+    });
+  }
 
   if (guard === "dwell hold" || guard === "hysteresis hold") {
     holds.push({
@@ -92,6 +119,8 @@ export function explainHolds({ adaptivePower = null, policy = {}, state = {}, ov
   }
 
   if (overdriveLock?.active) {
+    // Reworded: this holds the
+    // AGENT, not the user. The user may switch mode at any time.
     holds.push({
       id: "overdrive-hold",
       label: "Overdrive held for you",
@@ -128,6 +157,9 @@ export function explainHolds({ adaptivePower = null, policy = {}, state = {}, ov
   return holds;
 }
 
+// ---------------------------------------------------------------------------
+// 4) WHAT WOULD CHANGE IT (the forward-looking part)
+// ---------------------------------------------------------------------------
 export function explainTriggers({ adaptivePower = null, policy = {}, state = {} } = {}) {
   const triggers = [];
   if (!adaptivePower) return triggers;
@@ -138,6 +170,7 @@ export function explainTriggers({ adaptivePower = null, policy = {}, state = {} 
   const ceiling = Number(adaptivePower.ceiling);
   const floor = Number(adaptivePower.floor);
 
+  // Upward: what load would raise the band.
   if (tier < ceiling) {
     const next = demand < EXPLAIN_DEMAND.moderate
       ? EXPLAIN_DEMAND.moderate
@@ -159,6 +192,7 @@ export function explainTriggers({ adaptivePower = null, policy = {}, state = {} 
     });
   }
 
+  // Downward: the real-time thermal lines that would ease it.
   const thermal = adaptivePower.thermalState || policy.thermalState || null;
   const worst = thermal?.components?.[thermal?.worstComponent] || null;
   if (worst?.threshold) {
@@ -180,6 +214,7 @@ export function explainTriggers({ adaptivePower = null, policy = {}, state = {} 
     });
   }
 
+  // Mode-level: what would move the whole mode.
   if (modeId !== "competitive") {
     triggers.push({
       direction: "mode",
@@ -198,6 +233,9 @@ export function explainTriggers({ adaptivePower = null, policy = {}, state = {} 
   return triggers;
 }
 
+// ---------------------------------------------------------------------------
+// 5) TOP-LEVEL EXPLANATION
+// ---------------------------------------------------------------------------
 export function explainDecision({
   policy = {},
   adaptivePower = null,
@@ -213,6 +251,8 @@ export function explainDecision({
     ? `${mode.label} at ${band.plan}`
     : `${mode.label}`;
 
+  // One-sentence summary a human can read at a glance. Avoid the tautology when
+  // the detected context and the mode share a name ("Agentic Work" -> "Agentic Work").
   const contextMatchesMode = String(mode.detectedContext || "").toLowerCase() === String(mode.label || "").toLowerCase();
   const opening = contextMatchesMode
     ? `Running ${mode.label}`
@@ -239,6 +279,11 @@ export function explainDecision({
   };
 }
 
+// ---------------------------------------------------------------------------
+// 6) WHAT-IF SIMULATOR
+// ---------------------------------------------------------------------------
+// Named, realistic scenarios. Each is a telemetry patch applied over a quiet
+// baseline; the resolvers are pure so running these cannot touch the machine.
 export const SIMULATION_SCENARIOS = Object.freeze({
   idle: {
     label: "Idle desktop",
@@ -265,6 +310,8 @@ export const SIMULATION_SCENARIOS = Object.freeze({
     }
   },
   gameHot: {
+    // Hot-but-not-critical scenario on the owner-raised 5% Competitive curve;
+    // 94.5 C is separately software-critical and may leave Competitive.
     label: "Mid-game, CPU hits 92.4 °C",
     telemetry: {
       system: { cpuLoadPct: 85, cpuTempC: 92.4 },
@@ -315,6 +362,8 @@ export const SIMULATION_SCENARIOS = Object.freeze({
   }
 });
 
+// Run one scenario through the REAL pure resolvers. Returns the mode the ladder
+// would pick and the band that mode would settle on. Read-only by construction.
 export function simulateScenario(key, { learning = null, state = {} } = {}) {
   const scenario = SIMULATION_SCENARIOS[key];
   if (!scenario) {
@@ -346,6 +395,7 @@ export function simulateScenario(key, { learning = null, state = {} } = {}) {
   };
 }
 
+// Run every scenario — a one-call "show me how this thing behaves" answer.
 export function simulateAll({ learning = null, state = {} } = {}) {
   return {
     schema: "pc-control-plane-simulation/v1",
@@ -354,3 +404,4 @@ export function simulateAll({ learning = null, state = {} } = {}) {
     scenarios: Object.keys(SIMULATION_SCENARIOS).map((key) => simulateScenario(key, { learning, state }))
   };
 }
+// 
