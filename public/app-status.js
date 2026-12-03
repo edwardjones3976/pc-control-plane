@@ -1,13 +1,11 @@
 import { createRefreshGate, monitoringState, setMarkup } from "./render-state.js";
 import { state, TELEMETRY_STABLE_PAINT_DELAY_MS } from "./app-state.js";
 import { SESSION_ID, superseded, api, handleSuperseded } from "./app-session.js";
-import { $, showToast } from "./app-dom.js";
+import { $, showToast, isRendered } from "./app-dom.js";
 import { renderNetworkQuality } from "./network-quality.js";
 import { render, renderTelemetry, updateHistory, healthToneClass } from "./app-shell.js";
 
-export function isRendered(id) {
-  return Boolean($(id)?.getClientRects().length);
-}
+export { isRendered };
 
 export function renderConnectionStatus() {
   const sampledAt = Date.parse(state.status?.telemetry?.capturedAt);

@@ -2161,6 +2161,32 @@ async function findFileBounded(root, fileName, limits) {
   return visit(root, 0);
 }
 
+async function getUserLocalAppDataDirs() {
+  const dirs = [];
+  const seen = new Set();
+  const add = (dir) => {
+    if (!dir) return;
+    const key = dir.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      dirs.push(dir);
+    }
+  };
+  add(process.env.LOCALAPPDATA || "");
+  try {
+    const usersRoot = path.dirname(os.homedir());
+    const entries = await fs.readdir(usersRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (/^(all users|default|default user|public)$/i.test(entry.name)) continue;
+      add(path.join(usersRoot, entry.name, "AppData", "Local"));
+    }
+  } catch {
+    // Ignore unreadable parent profile directories; fall back to current LOCALAPPDATA.
+  }
+  return dirs;
+}
+
 async function findLibreHardwareMonitorLibPath({ force = false } = {}) {
   const now = Date.now();
   if (!force && libreHardwareMonitorLibCache.checkedAt && now - libreHardwareMonitorLibCache.checkedAt < LHM_DISCOVERY_TTL_MS) {
@@ -2174,10 +2200,12 @@ async function findLibreHardwareMonitorLibPath({ force = false } = {}) {
     return configuredPath;
   }
 
-  const localAppData = process.env.LOCALAPPDATA || "";
+  const localAppDataDirs = await getUserLocalAppDataDirs();
   const candidatePaths = [
-    path.join(localAppData, "Microsoft", "WinGet", "Packages", "LibreHardwareMonitor.LibreHardwareMonitor_Microsoft.Winget.Source_8wekyb3d8bbwe", "LibreHardwareMonitorLib.dll"),
-    path.join(localAppData, "Temp", "WinGet", "LibreHardwareMonitorLib.dll"),
+    ...localAppDataDirs.flatMap((dir) => [
+      path.join(dir, "Microsoft", "WinGet", "Packages", "LibreHardwareMonitor.LibreHardwareMonitor_Microsoft.Winget.Source_8wekyb3d8bbwe", "LibreHardwareMonitorLib.dll"),
+      path.join(dir, "Temp", "WinGet", "LibreHardwareMonitorLib.dll")
+    ]),
     path.join(process.env.ProgramFiles || "", "LibreHardwareMonitor", "LibreHardwareMonitorLib.dll"),
     path.join(process.env["ProgramFiles(x86)"] || "", "LibreHardwareMonitor", "LibreHardwareMonitorLib.dll")
   ];
@@ -2189,10 +2217,10 @@ async function findLibreHardwareMonitorLibPath({ force = false } = {}) {
     }
   }
 
-  const roots = [
-    path.join(localAppData, "Microsoft", "WinGet", "Packages"),
-    path.join(localAppData, "Temp", "WinGet")
-  ].filter(Boolean);
+  const roots = localAppDataDirs.flatMap((dir) => [
+    path.join(dir, "Microsoft", "WinGet", "Packages"),
+    path.join(dir, "Temp", "WinGet")
+  ]).filter(Boolean);
   for (const root of roots) {
     if (!(await pathExists(root))) {
       continue;
@@ -3072,7 +3100,14 @@ try {
     $lhmRoots = @(
       (Join-Path $env:LOCALAPPDATA 'Microsoft\\WinGet\\Packages'),
       (Join-Path $env:LOCALAPPDATA 'Temp\\WinGet')
-    ) | Where-Object { $_ -and (Test-Path $_) }
+    ) + @(
+      Get-ChildItem -Path 'C:\\Users' -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin @('All Users','Default','Default User','Public') } |
+        ForEach-Object {
+          Join-Path $_.FullName 'AppData\\Local\\Microsoft\\WinGet\\Packages'
+          Join-Path $_.FullName 'AppData\\Local\\Temp\\WinGet'
+        }
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
     $lhmDll = Get-ChildItem -Path $lhmRoots -Recurse -Filter 'LibreHardwareMonitorLib.dll' -ErrorAction SilentlyContinue |
       Sort-Object FullName |
       Select-Object -First 1

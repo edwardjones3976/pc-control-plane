@@ -6,7 +6,7 @@ import { dataDir, diagnosticTrapsDir, plansDir, workspaceRoot } from "./config.j
 
 const MAX_BUFFER = 1024 * 1024 * 8;
 
-function runFile(file, args, options = {}) {
+export function runFile(file, args, options = {}) {
   return new Promise((resolve) => {
     execFile(
       file,

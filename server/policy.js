@@ -371,6 +371,19 @@ export function classifyPriority(telemetry, state = {}) {
     return gamingPriority;
   }
 
+  // Extended user inactivity is an explicit away/idle power state (owner recover
+  // 2026-11-28). It does not require low CPU; a game in the foreground already
+  // won above, so this never interrupts play.
+  if (telemetry?.input?.isExtendedIdle === true) {
+    return {
+      label: "Extended Inactivity",
+      modeHint: "conservative",
+      confidence: 0.74,
+      posture: "inactivity",
+      reason: `No keyboard/mouse input for ${Math.round(Number(telemetry.input.idleMinutes) || 0)} minutes — using Conservative as an away/idle power state.`
+    };
+  }
+
   if (thermalState.severity === "critical") {
     const why = `critical temperature (${thermalState.summary})`;
     return {

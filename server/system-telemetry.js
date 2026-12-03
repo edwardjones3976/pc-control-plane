@@ -79,12 +79,12 @@ export function buildInactivityStatus({ telemetry = {}, observer = {}, nowMs = D
     overdriveRestoreBlocked: Boolean(observer.idleReturnOverdriveBlocked),
     summary: input.available
       ? active
-        ? `Idle for ${Math.round(input.idleMinutes)} min; normal power remains available`
+        ? `Active for ${Math.round(input.idleMinutes)} min -> Conservative`
         : `Watching (${Math.round(input.idleMinutes)} min idle)`
       : "Input idle telemetry unavailable",
     detail: input.available
       ? active
-        ? "Inactivity does not select Conservative or emergency power saving."
+        ? `No keyboard/mouse input since ${input.lastInputAt}; Conservative idle cooling is eligible.`
         : `Extended inactivity starts after ${Math.round(input.thresholdMs / 60_000)} minutes without keyboard/mouse input.`
       : input.error
   };

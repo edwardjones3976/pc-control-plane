@@ -85,9 +85,11 @@ export function createComfortController(deps) {
     if (matches) { pendingReason = null; problem = null; return; }
     const telemetry = wanted.theme ? (suppliedTelemetry || await deps.capture()) : null;
     wanted = target(settings);
-    if (wanted.theme && (telemetry?.game?.detected || !telemetry?.foreground?.pid)) {
-      pendingReason = telemetry?.game?.detected ? "gameplay" : "desktop-unavailable";
-      status = telemetry?.game?.detected ? "Waiting for gameplay to end" : "Waiting for the Windows desktop";
+    // Apply during gameplay too — warmth/theme should stay available while gaming.
+    // Only wait when there is no interactive desktop session to own the change.
+    if (wanted.theme && !telemetry?.foreground?.pid) {
+      pendingReason = "desktop-unavailable";
+      status = "Waiting for the Windows desktop";
       return;
     }
     pendingReason = "applying";

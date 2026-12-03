@@ -1,10 +1,11 @@
 import { renderNetworkQuality } from "./network-quality.js";
 import { createRefreshGate, monitoringState, setMarkup } from "./render-state.js";
 import { state, RESTORE_PREVIEW_WINDOW_MS, AUDIT_VISIBLE_PER_DAY, TELEMETRY_STABLE_PAINT_DELAY_MS, modeMeta, protectedRows } from "./app-state.js";
-import { $, icon, fmt, fmtDuration, fmtClock, percent, clampNumber, extractPowerName, powerShort, powerTierFromPlanName, titleSettingLabel, processorBoostLabel, sensorSourceLabel, fanHardwareLabel, elapsedSince, showToast, escapeHtml } from "./app-dom.js";
+import { $, isRendered, icon, fmt, fmtDuration, fmtClock, percent, clampNumber, extractPowerName, powerShort, powerTierFromPlanName, titleSettingLabel, processorBoostLabel, sensorSourceLabel, fanHardwareLabel, elapsedSince, showToast, escapeHtml } from "./app-dom.js";
 import { SESSION_ID, superseded, api } from "./app-session.js";
 import { renderWhy, renderSimulation } from "./app-why.js";
-import { refresh } from "./app-status.js";
+import { refresh, renderConnectionStatus, visualStatusFromTelemetry } from "./app-status.js";
+import { doAction } from "./app-controls.js";
 
 
 // Game-recognition correction.
@@ -305,7 +306,8 @@ export function buildTelemetryCards(status) {
   const host = status.telemetry?.host || {};
   const needsElevation = host.elevated === false;
   const elevationHint = "Service is not elevated. Start PC Control Plane with Start PC Control Plane.bat and approve UAC to restore full hardware temperature telemetry.";
-  const missingSensorValue = needsElevation ? "elevate" : "n/a";
+  // Keep missing gauges readable ("n/a"); elevation handoff lives in readiness, not the temp value.
+  const missingSensorValue = "n/a";
   const missingSensorTone = needsElevation ? "warn" : "na";
   const cpuTempC = Number.isFinite(system.cpuTempC)
     ? system.cpuTempC
@@ -317,20 +319,26 @@ export function buildTelemetryCards(status) {
           ? temps.systemC
           : null;
   const cpuTempSource = temps.cpuSource || temps.systemSource || null;
-  const cpuTempHint = cpuTempC === null && needsElevation
-    ? elevationHint
-    : temps.note || "CPU temperature needs the service running elevated or a sensor agent (e.g. LibreHardwareMonitor).";
+  const cpuTempHint = temps.cpuNote
+    || (cpuTempC === null && temps.cpuPlaceholderZero
+      ? "CPU die sensor is stuck at 0°C until the elevated LibreHardwareMonitor driver can read Tctl/Tdie. Start with Start PC Control Plane.bat and approve UAC."
+      : null)
+    || (cpuTempC === null && needsElevation ? elevationHint : null)
+    || temps.note
+    || "CPU temperature needs the service running elevated or a sensor agent (e.g. LibreHardwareMonitor).";
   const memoryTempC = Number.isFinite(system.memoryTempC)
     ? system.memoryTempC
     : Number.isFinite(temps.memoryC)
       ? temps.memoryC
       : null;
   const memoryTempSource = temps.memorySource || null;
-  const memoryTempHint = memoryTempC === null && needsElevation
-    ? elevationHint
-    : temps.memoryName
-    ? `Memory temperature source: ${temps.memoryName}.`
-    : "Physical RAM temperature needs memory modules with thermal sensors exposed by LibreHardwareMonitor.";
+  const memoryTempHint = temps.memoryNote
+    || (memoryTempC === null && needsElevation
+      ? "No DIMM sensor readable yet; recheck after starting with the elevated launcher."
+      : null)
+    || (temps.memoryName
+      ? `Memory temperature source: ${temps.memoryName}.`
+      : "Physical RAM temperature needs memory modules with thermal sensors exposed by LibreHardwareMonitor.");
   const gpuMemoryTempC = Number.isFinite(temps.gpuMemoryC) ? temps.gpuMemoryC : null;
   const vramGaugeTempC = gpuMemoryTempC ?? (gpu ? gpu.temperatureC : null);
   const power = status.telemetry?.power || {};
@@ -440,9 +448,10 @@ export function buildTelemetryCards(status) {
       tempSource: temps.storageSource || "SMART",
       tempHint: Number.isFinite(temps.storageC)
         ? "Storage drive temperature is read through SMART."
-        : needsElevation
-          ? elevationHint
-          : "Storage drive temperature needs the service running elevated (read via SMART).",
+        : (temps.storageNote
+          || (needsElevation
+            ? "Drive temperature needs elevated SMART (or LHM storage sensors). Start with the elevated launcher and approve UAC."
+            : "Storage drive temperature needs the service running elevated (read via SMART).")),
       tempMissingValue: missingSensorValue,
       tempMissingTone: missingSensorTone,
       detailValue: Array.isArray(temps.drives) && temps.drives.length ? String(temps.drives.length) : "--",

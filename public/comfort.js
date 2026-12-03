@@ -145,9 +145,11 @@ function render(result) {
     : result.pendingReason ? "Saved strength: " + s.strength + ". Display change pending."
     : result.preset === "light" ? "Saved for Evening. Day stays neutral."
     : applied?.strength === 0 ? "Neutral" : "Warmth not yet verified.";
-  const recovery = result.problem || (result.pendingReason === "gameplay"
-    ? "Appearance changes will wait until gameplay ends. Windows Night Light follows its own schedule."
-    : result.pendingReason === "desktop-unavailable" ? "Open PC Control Plane in your signed-in Windows desktop." : "");
+  // Gameplay no longer blocks Desktop Comfort; only desktop-unavailable defers apply.
+  const recovery = result.problem
+    || (result.pendingReason === "desktop-unavailable"
+      ? "Open PC Control Plane in your signed-in Windows desktop."
+      : "");
   $("comfort-recovery").hidden = !recovery;
   $("recovery-message").textContent = recovery;
   updateClock();
