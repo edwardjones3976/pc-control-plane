@@ -18,6 +18,20 @@ test("shared client sends the owner session and preserves verified results", asy
   assert.deepEqual(await request("/api/lab/mouse/apply", { method: "POST", body: '{"pointerSpeed":10}' }), { ok: true, applied: { pointerSpeed: 10 } });
 });
 
+test("a readable Desktop Comfort problem is returned instead of a failed 200", async () => {
+  const status = {
+    ok: false,
+    settings: { enabled: true, day: "07:00", evening: "20:00", strength: 85 },
+    problem: "Windows did not confirm the theme change."
+  };
+  const request = createControlClient({ fetcher: async (_path, options) => {
+    assert.equal(options.acceptProblem, undefined);
+    return reply(status);
+  } });
+  assert.deepEqual(await request("/api/desktop-comfort", { acceptProblem: true }), status);
+  await assert.rejects(request("/api/desktop-comfort"), (error) => error.message === "Windows did not confirm the theme change.");
+});
+
 test("backend refusals use friendly message or error rather than treating HTTP 200 as success", async () => {
   for (const [payload, status, message] of [
     [{ ok: false, message: "End gameplay first.", error: "ignored" }, 200, "End gameplay first."],

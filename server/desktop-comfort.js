@@ -72,7 +72,7 @@ export function createComfortController(deps) {
   async function snapshot() {
     const settings = await read();
     const warm = deps.warmth();
-    return { ok: !problem, settings, schedule: scheduleFor(settings, now()), preset: desktopComfortPreset(settings, now()), requested: target(settings),
+    return { ok: true, settings, schedule: scheduleFor(settings, now()), preset: desktopComfortPreset(settings, now()), requested: target(settings),
       applied: { ...applied, strength: warm.active ? warm.strength : (applied.strength === 0 ? 0 : null) },
       warmthActive: warm.active, status, pendingReason, problem, busy };
   }

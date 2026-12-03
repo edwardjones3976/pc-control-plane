@@ -15,7 +15,8 @@ function currentSession() {
 
 export function createControlClient({ fetcher = globalThis.fetch, session = currentSession, onSuperseded = () => {}, timeoutMs = 75000 } = {}) {
   return async function request(path, options = {}) {
-    const method = options.method || "GET";
+    const { acceptProblem = false, ...transport } = options;
+    const method = transport.method || "GET";
     if (typeof path !== "string" || !/^\/api\/[a-z0-9/-]+(?:\?[^#\\]*)?$/i.test(path) || !["GET", "POST"].includes(method)) {
       throw new ControlRequestError("This control is not supported.");
     }
@@ -35,7 +36,7 @@ export function createControlClient({ fetcher = globalThis.fetch, session = curr
     let response, payload;
     try {
       response = await fetcher(path, {
-        ...options, method, signal, cache: "no-store", credentials: "same-origin", redirect: "error",
+        ...transport, method, signal, cache: "no-store", credentials: "same-origin", redirect: "error",
         headers: { "Content-Type": "application/json", "x-pc-session": session() }
       });
       payload = await response.json();
@@ -45,9 +46,11 @@ export function createControlClient({ fetcher = globalThis.fetch, session = curr
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       throw new ControlRequestError("The app returned an unreadable result. Check status before trying again.", { status: response.status, uncertain: method === "POST" });
     }
-    if (!response.ok || payload.ok === false) {
+    const readableProblem = acceptProblem && response.ok && payload.settings && typeof payload.settings === "object" && !Array.isArray(payload.settings);
+    if ((!response.ok || payload.ok === false) && !readableProblem) {
       const message = typeof payload.message === "string" && payload.message
         || typeof payload.error === "string" && payload.error
+        || typeof payload.problem === "string" && payload.problem
         || `Request failed: ${response.status}`;
       const superseded = response.status === 409 && payload.superseded === true;
       if (superseded) onSuperseded(message);

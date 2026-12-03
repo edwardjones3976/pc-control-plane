@@ -110,4 +110,27 @@ test("a missing display adapter saves Desktop Comfort without claiming Windows c
   const page = await fs.readFile(new URL("../public/comfort.js", import.meta.url), "utf8");
   assert.match(page, /adapter-withheld/);
   assert.match(page, /Windows appearance was not changed/);
+  assert.match(page, /acceptProblem: true/);
+});
+
+test("a display problem still returns the saved Desktop Comfort status", async () => {
+  let stored = { ...comfortDefaults, enabled: true };
+  const controller = createComfortController({
+    now: () => new Date(2026, 10, 12, 21, 0),
+    read: async () => stored,
+    write: async (value) => { stored = value; },
+    capture: async () => ({ foreground: { pid: 7 }, game: { detected: false } }),
+    warmth: () => ({ active: false, strength: null }),
+    setWarmth: async () => {},
+    setTheme: async () => { throw new Error("Windows did not confirm the theme change."); },
+    audit: async () => {}
+  });
+  const failed = await controller.set({ action: "enable" });
+  assert.equal(failed.ok, false);
+  assert.match(failed.message, /confirm the theme/);
+  const status = await controller.get();
+  assert.equal(status.ok, true);
+  assert.equal(status.settings.day, "07:00");
+  assert.equal(status.settings.evening, "20:00");
+  assert.match(status.problem, /confirm the theme/);
 });
