@@ -147,7 +147,9 @@ function render(result) {
     : applied?.strength === 0 ? "Neutral" : "Warmth not yet verified.";
   const recovery = result.problem || (result.pendingReason === "gameplay"
     ? "Appearance changes will wait until gameplay ends. Windows Night Light follows its own schedule."
-    : result.pendingReason === "desktop-unavailable" ? "Open PC Control Plane in your signed-in Windows desktop." : "");
+    : result.pendingReason === "desktop-unavailable" ? "Open PC Control Plane in your signed-in Windows desktop."
+    : result.pendingReason === "adapter-withheld" ? "Saved on this PC. The display adapter is not in this preview, so Windows appearance was not changed."
+    : "");
   $("comfort-recovery").hidden = !recovery;
   $("recovery-message").textContent = recovery;
   updateClock();

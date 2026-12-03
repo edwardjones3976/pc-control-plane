@@ -453,9 +453,15 @@ export function buildTelemetryCards(status) {
   ];
 }
 
+function fanRows(value) {
+  if (Array.isArray(value)) return value.filter((row) => row && typeof row === "object");
+  if (value && typeof value === "object") return [value];
+  return [];
+}
+
 export function fanTelemetryItems(fans = {}) {
-  const rpmRows = Array.isArray(fans.rpm) ? fans.rpm : [];
-  const controlRows = Array.isArray(fans.controls) ? fans.controls : [];
+  const rpmRows = fanRows(fans.rpm);
+  const controlRows = fanRows(fans.controls);
   const maxRpmValue = Number(fans.maxRpm);
   const rowMax = rpmRows.reduce((max, row) => {
     const rpm = Number(row?.rpm);

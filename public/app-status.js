@@ -158,13 +158,35 @@ export function mergeLiveSensorSample(telemetry, sensors) {
     });
     telemetry.temperatures = { ...(telemetry.temperatures || {}), ...incoming };
   }
-  if (sensors.fans && typeof sensors.fans === "object") {
+  if (sensors.fans && typeof sensors.fans === "object" && !Array.isArray(sensors.fans)) {
+    const current = telemetry.fans && typeof telemetry.fans === "object" && !Array.isArray(telemetry.fans)
+      ? telemetry.fans
+      : {};
+    const rpm = fanRows(sensors.fans.rpm);
+    const controls = fanRows(sensors.fans.controls);
+    const currentRows = fanRows(current.rpm).length + fanRows(current.controls).length;
+    // A fast sample that missed the sensor stack must not blank a capture that already has fans.
+    if (rpm.length + controls.length === 0 && currentRows > 0) {
+      telemetry.fans = {
+        ...current,
+        liveSampledAt: sensors.capturedAt || sensors.at || current.liveSampledAt || null
+      };
+      return;
+    }
     telemetry.fans = {
-      ...(telemetry.fans || {}),
+      ...current,
       ...sensors.fans,
+      rpm: rpm.length ? rpm : fanRows(current.rpm),
+      controls: controls.length ? controls : fanRows(current.controls),
       liveSampledAt: sensors.capturedAt || sensors.at || null
     };
   }
+}
+
+function fanRows(value) {
+  if (Array.isArray(value)) return value.filter((row) => row && typeof row === "object");
+  if (value && typeof value === "object") return [value];
+  return [];
 }
 
 // Fast-tier SSE samples: cheap CPU/RAM/GPU readings merged into the cached

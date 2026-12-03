@@ -105,6 +105,14 @@ export function createComfortController(deps) {
     await deps.audit({ level: "action", action: "desktop-comfort.apply", message: status,
       details: { theme: wanted.theme, strength: wanted.strength } });
   }
+  function withheld(error) {
+    return error?.code === "adapter-withheld";
+  }
+  function noteWithheld() {
+    pendingReason = "adapter-withheld";
+    problem = null;
+    status = "Saved on this PC. The display adapter is not in this preview, so Windows was not changed.";
+  }
   async function failed(error) {
     problem = error?.message || "The display change could not be verified.";
     status = "Needs attention";
@@ -130,6 +138,10 @@ export function createComfortController(deps) {
         await apply(settings);
         return { ...await snapshot(), busy: false, saved, message: pendingReason ? `Saved. ${status}.` : `${status}.` };
       } catch (error) {
+        if (withheld(error)) {
+          noteWithheld();
+          return { ...await snapshot(), busy: false, saved, ok: true, message: status };
+        }
         if (saved) await failed(error);
         return { ...await snapshot(), busy: false, ok: false, saved,
           message: saved ? problem : error.code ? "Preferences could not be saved. Check local disk space and app permissions." : error.message };
@@ -141,7 +153,10 @@ export function createComfortController(deps) {
       try {
         const settings = await read();
         if (settings.enabled || deps.warmth().active || applied.theme || problem) await apply(settings, telemetry);
-      } catch (error) { await failed(error); }
+      } catch (error) {
+        if (withheld(error)) noteWithheld();
+        else await failed(error);
+      }
       finally { busy = false; }
     }
   };

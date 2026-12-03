@@ -149,6 +149,7 @@ import {
   normalizeInputTelemetry,
   buildInactivityStatus,
   summarizeFanTelemetry,
+  normalizeFanTelemetry,
   buildReadinessSummary,
   compactAuditForStatus,
   STATUS_AUDIT_LIMIT,
@@ -2106,7 +2107,9 @@ $avgFanRpm = if ($fanSensorRows.Count -gt 0) { [math]::Round((($fanSensorRows | 
     return null;
   }
   try {
-    return JSON.parse(result.stdout);
+    const sample = JSON.parse(result.stdout);
+    if (sample?.fans) sample.fans = normalizeFanTelemetry(sample.fans);
+    return sample;
   } catch {
     return null;
   }
@@ -2519,8 +2522,10 @@ async function readTelemetrySeed() {
   }
   const capturedAtMs = seed.capturedAt ? Date.parse(seed.capturedAt) : NaN;
   const seedAgeMs = Number.isFinite(capturedAtMs) ? Math.max(0, Date.now() - capturedAtMs) : null;
+  const sanitized = sanitizeTelemetryIdentity(seed);
   return {
-    ...sanitizeTelemetryIdentity(seed),
+    ...sanitized,
+    ...(sanitized?.fans ? { fans: normalizeFanTelemetry(sanitized.fans) } : {}),
     stale: true,
     seedAgeMs
   };
@@ -2531,8 +2536,10 @@ function staleTelemetrySnapshot(value) {
     return value;
   }
   const capturedAtMs = value.capturedAt ? Date.parse(value.capturedAt) : NaN;
+  const sanitized = sanitizeTelemetryIdentity(value);
   return {
-    ...sanitizeTelemetryIdentity(value),
+    ...sanitized,
+    ...(sanitized?.fans ? { fans: normalizeFanTelemetry(sanitized.fans) } : {}),
     stale: true,
     refreshPending: true,
     seedAgeMs: Number.isFinite(capturedAtMs) ? Math.max(0, Date.now() - capturedAtMs) : null
@@ -3705,11 +3712,12 @@ try {
     recentEvents: []
   });
   // PowerShell ConvertTo-Json unwraps single-element collections into a lone
-  // object, so processes/recentEvents can arrive as objects. Normalize to arrays
-  // so every consumer (policy .map, the cockpit) is safe.
+  // object, so processes/recentEvents/fan rows can arrive as objects. Normalize
+  // to arrays so every consumer (policy .map, the cockpit gauges) is safe.
   const toArray = (value) => (Array.isArray(value) ? value : value == null ? [] : [value]);
   parsedTelemetry.recentEvents = toArray(parsedTelemetry.recentEvents);
   parsedTelemetry.processes = toArray(parsedTelemetry.processes);
+  if (parsedTelemetry.fans) parsedTelemetry.fans = normalizeFanTelemetry(parsedTelemetry.fans);
   if (parsedTelemetry.error) {
     return telemetryCaptureErrorFallback({
       ...parsedTelemetry,
