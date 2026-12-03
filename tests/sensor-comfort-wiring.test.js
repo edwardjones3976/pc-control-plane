@@ -50,6 +50,34 @@ test("one unwrapped fan sensor stays visible to readiness and the gauges", async
   assert.equal(telemetry.fans.rpm.length, 1);
   assert.equal(telemetry.fans.rpm[0].rpm, 1400);
   assert.equal(fanTelemetryItems(telemetry.fans)[0].value, "1400 RPM");
+
+  const mixed = {
+    fans: {
+      rpm: [{ name: "Case", rpm: 700, hardware: "board" }],
+      controls: [{ name: "Case", pct: 40, hardware: "board" }],
+      count: 1,
+      controlCount: 1,
+      maxRpm: 700,
+      averageRpm: 700
+    }
+  };
+  mergeLiveSensorSample(mixed, {
+    capturedAt: "2026-12-02T00:00:02.000Z",
+    fans: { rpm: [], controls: [{ name: "CPU Fan", pct: 0, hardware: "Nuvoton" }] }
+  });
+  assert.deepEqual(mixed.fans.rpm, []);
+  assert.equal(mixed.fans.controls[0].name, "CPU Fan");
+  assert.equal(mixed.fans.count, 0);
+  assert.equal(mixed.fans.maxRpm, null);
+  assert.deepEqual(fanTelemetryItems(mixed.fans).map((item) => item.value), []);
+  mergeLiveSensorSample(mixed, {
+    capturedAt: "2026-12-02T00:00:03.000Z",
+    fans: { rpm: { name: "CPU Fan", rpm: 900, hardware: "Nuvoton" } }
+  });
+  assert.equal(mixed.fans.rpm[0].rpm, 900);
+  assert.deepEqual(mixed.fans.controls, []);
+  assert.equal(mixed.fans.controlCount, 0);
+  assert.deepEqual(fanTelemetryItems(mixed.fans).map((item) => item.value), ["900 RPM"]);
 });
 
 test("a missing display adapter saves Desktop Comfort without claiming Windows changed", async () => {

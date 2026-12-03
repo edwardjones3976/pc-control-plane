@@ -165,7 +165,7 @@ export function mergeLiveSensorSample(telemetry, sensors) {
     const rpm = fanRows(sensors.fans.rpm);
     const controls = fanRows(sensors.fans.controls);
     const currentRows = fanRows(current.rpm).length + fanRows(current.controls).length;
-    // A fast sample that missed the sensor stack must not blank a capture that already has fans.
+    // An empty fast sample keeps the last capture. Any speed or control row replaces both lists.
     if (rpm.length + controls.length === 0 && currentRows > 0) {
       telemetry.fans = {
         ...current,
@@ -173,11 +173,22 @@ export function mergeLiveSensorSample(telemetry, sensors) {
       };
       return;
     }
+    const speeds = rpm
+      .map((row) => Number(row.rpm))
+      .filter((value) => Number.isFinite(value) && value > 0);
     telemetry.fans = {
       ...current,
       ...sensors.fans,
-      rpm: rpm.length ? rpm : fanRows(current.rpm),
-      controls: controls.length ? controls : fanRows(current.controls),
+      rpm,
+      controls,
+      count: rpm.length,
+      controlCount: controls.length,
+      maxRpm: speeds.length ? Math.max(...speeds) : null,
+      averageRpm: speeds.length
+        ? Math.round(speeds.reduce((sum, value) => sum + value, 0) / speeds.length)
+        : null,
+      available: rpm.length + controls.length > 0,
+      status: rpm.length + controls.length > 0 ? "available" : "unavailable",
       liveSampledAt: sensors.capturedAt || sensors.at || null
     };
   }
