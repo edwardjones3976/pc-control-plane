@@ -115,7 +115,7 @@ function controls() {
   autoplay.disabled = !state;
   $("warmth-state").hidden = autoplay.checked;
   $("warmth-preview-state").hidden = !autoplay.checked;
-  $("schedule-state").textContent = dirtySchedule ? "Unsaved changes" : "Schedule saved";
+  $("schedule-state").textContent = !state ? "No unsaved changes" : dirtySchedule ? "Unsaved changes" : "Schedule saved";
 }
 
 function render(result) {
@@ -147,7 +147,9 @@ function render(result) {
     : applied?.strength === 0 ? "Neutral" : "Warmth not yet verified.";
   const recovery = result.problem || (result.pendingReason === "gameplay"
     ? "Appearance changes will wait until gameplay ends. Windows Night Light follows its own schedule."
-    : result.pendingReason === "desktop-unavailable" ? "Open PC Control Plane in your signed-in Windows desktop." : "");
+    : result.pendingReason === "desktop-unavailable" ? "Open PC Control Plane in your signed-in Windows desktop."
+    : result.pendingReason === "adapter-withheld" ? "Saved on this PC. The display adapter is not in this preview, so Windows appearance was not changed."
+    : "");
   $("comfort-recovery").hidden = !recovery;
   $("recovery-message").textContent = recovery;
   updateClock();
@@ -164,7 +166,10 @@ function updateClock() {
 const controlRequest = createControlClient({ timeoutMs: 30000 });
 async function request(body) {
   try {
-    const result = await controlRequest("/api/desktop-comfort", body ? { method: "POST", body: JSON.stringify(body) } : {});
+    const result = await controlRequest("/api/desktop-comfort", {
+      acceptProblem: true,
+      ...(body ? { method: "POST", body: JSON.stringify(body) } : {})
+    });
     if (!result.settings) throw new Error("Desktop Comfort is unavailable. Open PC Control Plane and check status.");
     return result;
   } catch (error) {

@@ -158,13 +158,46 @@ export function mergeLiveSensorSample(telemetry, sensors) {
     });
     telemetry.temperatures = { ...(telemetry.temperatures || {}), ...incoming };
   }
-  if (sensors.fans && typeof sensors.fans === "object") {
+  if (sensors.fans && typeof sensors.fans === "object" && !Array.isArray(sensors.fans)) {
+    const current = telemetry.fans && typeof telemetry.fans === "object" && !Array.isArray(telemetry.fans)
+      ? telemetry.fans
+      : {};
+    const rpm = fanRows(sensors.fans.rpm);
+    const controls = fanRows(sensors.fans.controls);
+    const currentRows = fanRows(current.rpm).length + fanRows(current.controls).length;
+    // An empty fast sample keeps the last capture. Any speed or control row replaces both lists.
+    if (rpm.length + controls.length === 0 && currentRows > 0) {
+      telemetry.fans = {
+        ...current,
+        liveSampledAt: sensors.capturedAt || sensors.at || current.liveSampledAt || null
+      };
+      return;
+    }
+    const speeds = rpm
+      .map((row) => Number(row.rpm))
+      .filter((value) => Number.isFinite(value) && value > 0);
     telemetry.fans = {
-      ...(telemetry.fans || {}),
+      ...current,
       ...sensors.fans,
+      rpm,
+      controls,
+      count: rpm.length,
+      controlCount: controls.length,
+      maxRpm: speeds.length ? Math.max(...speeds) : null,
+      averageRpm: speeds.length
+        ? Math.round(speeds.reduce((sum, value) => sum + value, 0) / speeds.length)
+        : null,
+      available: rpm.length + controls.length > 0,
+      status: rpm.length + controls.length > 0 ? "available" : "unavailable",
       liveSampledAt: sensors.capturedAt || sensors.at || null
     };
   }
+}
+
+function fanRows(value) {
+  if (Array.isArray(value)) return value.filter((row) => row && typeof row === "object");
+  if (value && typeof value === "object") return [value];
+  return [];
 }
 
 // Fast-tier SSE samples: cheap CPU/RAM/GPU readings merged into the cached

@@ -125,6 +125,16 @@ const comfortScript = path.join(appRoot, "scripts", "desktop-comfort.ps1");
 const comfortPath = path.join(dataDir, "desktop-comfort.json");
 let comfortWarm = null;
 
+async function requireComfortAdapter() {
+  try {
+    await fs.access(comfortScript);
+  } catch {
+    const error = new Error("Desktop Comfort's display adapter is not included in this source preview.");
+    error.code = "adapter-withheld";
+    throw error;
+  }
+}
+
 async function stopComfortWarmth() {
   const state = comfortWarm;
   if (!state) return;
@@ -156,6 +166,7 @@ function requestComfortWarmth(state, strength, initial = false) {
 
 async function setComfortWarmth(strength) {
   if (!strength) return stopComfortWarmth();
+  await requireComfortAdapter();
   if (comfortWarm) {
     if (!comfortWarm.active || comfortWarm.child.stdin.writableEnded) {
       throw new Error("The warmth helper is recovering. Wait before trying again.");
@@ -214,6 +225,7 @@ const comfortController = createComfortController({
   warmth: () => ({ active: Boolean(comfortWarm?.active), strength: comfortWarm?.strength ?? null }),
   setWarmth: setComfortWarmth,
   setTheme: async (theme) => {
+    await requireComfortAdapter();
     const result = await runPowerShellScript(comfortScript, ["-Action", theme || "restore"], { timeoutMs: 12000 });
     if (!result.ok || !["THEME_APPLIED", "THEME_RESTORED"].includes(result.stdout?.trim())) {
       throw new Error(result.stdout?.trim() === "THEME_CONFLICT"
