@@ -11,7 +11,7 @@ export function summarizeHardwareProfile(telemetry = {}) {
   const gpu = telemetry.gpu || {};
   return {
     schema: HARDWARE_PROFILE_SCHEMA, updatedAt: null, authority: "read-only-profile",
-    status: "unconfigured",
+    status: "unconfigured", deviceInventory: true,
     summary: "No expected hardware profile is bundled. Observed values are not verified inventory.",
     expected: structuredClone(EXPECTED_HARDWARE_PROFILE),
     observed: {

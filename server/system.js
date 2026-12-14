@@ -1,3 +1,5 @@
+import { monitorOnly } from "./config.js";
+import { readDevices } from "./device-inventory.js";
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -189,9 +191,6 @@ import {
   labMouseStatus,
   labMouseApply,
   labMouseRestore,
-  getDesktopComfort,
-  setDesktopComfort,
-  tickDesktopComfort,
   wireLabRuntime
 } from "./system-lab.js";
 
@@ -1975,6 +1974,7 @@ function detectDrift({ state, telemetry, plan = null, desiredPowerPlan = null })
 
 
 export async function captureLiveSensorTelemetry(options = {}) {
+  if (monitorOnly) return null;
   const libreHardwareMonitorLibPath = await findLibreHardwareMonitorLibPath();
   const result = await runPowerShell(
     `
@@ -2752,7 +2752,25 @@ async function telemetryCaptureErrorFallback(errorTelemetry, priorTelemetry = {}
   });
 }
 
+async function monitorTelemetry() {
+  const cpus = os.cpus();
+  const inventory = await readDevices().catch(() => null);
+  const card = inventory?.gpus[0];
+  return {
+    capturedAt: new Date().toISOString(), host: { name: os.hostname() },
+    system: { cpuName: cpus[0]?.model, logicalProcessors: cpus.length, uptimeHours: os.uptime() / 3600 },
+    gpu: card ? { name: card.name, memoryTotalMB: card.vram ? Math.round(card.vram / 1048576) : null,
+      memoryUsedMB: Number.isFinite(card.used) ? Math.round(card.used / 1048576) : null, utilizationPct: card.load } : null,
+    temperatures: { note: "Advanced sensors unavailable in monitoring mode.", drives: [] },
+    fans: { available: false, rpm: [], controls: [] },
+    power: { activeLine: null, plans: [] },
+    input: { available: false }, network: { adapters: [], latency: [], bandwidthHeavyApps: [] },
+    processes: [], recentEvents: [], gameRuntimes: [], game: { candidates: [] }
+  };
+}
+
 export async function captureTelemetry(options = {}) {
+  if (monitorOnly) return monitorTelemetry();
   const maxAgeMs = Number.isFinite(options.maxAgeMs) ? options.maxAgeMs : TELEMETRY_TTL_MS;
   if (!options.force && telemetryCache.value && Date.now() - telemetryCache.at < maxAgeMs) {
     return telemetryCache.value;
@@ -4078,7 +4096,7 @@ async function readStatusAuxiliary(options = {}) {
   }
 
   const pending = Promise.all([
-    maybeArchiveOldAuditRecords(),
+    monitorOnly ? null : maybeArchiveOldAuditRecords(),
     // Bounded read for the status payload (see compactAuditForStatus): the full-fidelity
     // log stays on disk and is served by /api/audit.
     readAudit({ limit: STATUS_AUDIT_LIMIT }),
@@ -4087,7 +4105,7 @@ async function readStatusAuxiliary(options = {}) {
     readSingleInstanceLock(),
     readPriorityAppSessions(5),
     readContextSessions(5),
-    presentMonStatus(),
+    monitorOnly ? { available: false } : presentMonStatus(),
     listSnapshots(8),
     readReliefStore(),
     readEfficacy(),
@@ -4095,7 +4113,7 @@ async function readStatusAuxiliary(options = {}) {
     readSelfTreatment(),
     readIncidentLearningStore(),
     readMlDecisionLedger(),
-    getDiagnosticTrapStatus()
+    getDiagnosticTrapStatus({ autoExpire: !monitorOnly })
   ]).then(([
     auditArchiveMaintenance,
     audit,
@@ -4250,7 +4268,8 @@ export async function getStatus(options = {}) {
   return {
     app: {
       name: "PC Control Plane",
-      version: "0.8.0",
+      version: "0.9.0-public-preview.1",
+      monitorOnly,
       workspaceRoot
     },
     state,
@@ -5401,7 +5420,6 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
       const captured = overlayLiveCore(await captureTelemetry());
       // Last-input readings belong to the collecting Windows session.
       const telemetry = interactiveDesktop ? captured : { ...captured, input: null };
-      if (interactiveDesktop) trackObserverTask(tickDesktopComfort(telemetry));
       if (activeFutureIso(observerState.gpuReliefHoldUntil)) {
         telemetry.gpuReliefActive = true;
       } else if (observerState.gpuReliefHoldUntil) {
@@ -6791,9 +6809,6 @@ wireLabRuntime({
 
 // Wave 7 facade re-exports (preserve ./system.js import graph).
 export {
-  desktopComfortPreset
-} from "./desktop-comfort.js";
-export {
   ensureDataDir,
   readJson,
   writeJson,
@@ -6843,8 +6858,6 @@ export {
   normalizeMouseControlRequest,
   labMouseStatus,
   labMouseApply,
-  labMouseRestore,
-  getDesktopComfort,
-  setDesktopComfort
+  labMouseRestore
 } from "./system-lab.js";
 

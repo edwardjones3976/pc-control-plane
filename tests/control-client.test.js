@@ -77,7 +77,7 @@ test("remote destinations, unsupported methods and malformed settings never leav
 });
 
 test("all pages use the shared request helper; Lab markup never interpolates executable handlers", async () => {
-  for (const file of ["app.js", "comfort.js", "lab.html"]) {
+  for (const file of ["app.js", "lab.html"]) {
     const source = await fs.readFile(new URL(`../public/${file}`, import.meta.url), "utf8");
     assert.match(source, /import \{ createControlClient \} from "\.\/control-client.js"/);
     assert.doesNotMatch(source, /await fetch\(/);

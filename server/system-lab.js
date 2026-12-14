@@ -1,12 +1,10 @@
-import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { appRoot, dataDir, scripts } from "./config.js";
-import { createComfortController } from "./desktop-comfort.js";
+import { dataDir, scripts } from "./config.js";
 import { gameLibrarySnapshot } from "./game-library.js";
 import { applyIrqShepherd, readFocusSteals, revertIrqShepherd, applyEcoCage, auditIrqShepherd } from "./competitive-tuning.js";
 import { captureFrameStats } from "./presentmon.js";
-import { runPowerShell, runPowerShellScript, readJson, writeJson } from "./system-io.js";
+import { runPowerShell, runPowerShellScript } from "./system-io.js";
 
 let captureTelemetry = async () => ({});
 let appendAudit = async () => null;
@@ -120,112 +118,6 @@ for ($i = 0; $i -lt 10; $i++) {
     adapterRestartPending = false;
   }
 }
-
-const comfortScript = path.join(appRoot, "scripts", "desktop-comfort.ps1");
-const comfortPath = path.join(dataDir, "desktop-comfort.json");
-let comfortWarm = null;
-
-async function stopComfortWarmth() {
-  const state = comfortWarm;
-  if (!state) return;
-  if (!state.child.stdin.writableEnded) state.child.stdin.end("stop\n");
-  let timer;
-  try {
-    await Promise.race([state.closed, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("Warmth is still releasing. Wait before trying again.")), 6000);
-    })]);
-    if (!state.released) throw new Error("Windows could not confirm warmth restoration. Check other screen filters.");
-  } finally { clearTimeout(timer); }
-}
-
-function requestComfortWarmth(state, strength, initial = false) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      state.child.stdin.end("stop\n");
-      state.finish("Warmth timed out. Waiting for the previous colors to be restored.");
-    }, 15000);
-    state.requested = strength;
-    state.finish = (warning) => {
-      clearTimeout(timer);
-      state.finish = () => {};
-      resolve(warning);
-    };
-    if (!initial) state.child.stdin.write("strength:" + strength + "\n");
-  });
-}
-
-async function setComfortWarmth(strength) {
-  if (!strength) return stopComfortWarmth();
-  if (comfortWarm) {
-    if (!comfortWarm.active || comfortWarm.child.stdin.writableEnded) {
-      throw new Error("The warmth helper is recovering. Wait before trying again.");
-    }
-    if (comfortWarm.strength === strength) return;
-    const warning = await requestComfortWarmth(comfortWarm, strength);
-    if (warning) throw new Error(warning);
-    return;
-  }
-  const child = spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", comfortScript,
-    "-Action", "warm", "-Strength", String(strength), "-OwnerPid", String(process.pid)], { windowsHide: true });
-  const state = { child, active: false, strength: null, released: false, finish: () => {} };
-  comfortWarm = state;
-  child.stdin.on("error", () => state.finish("The warmth helper disconnected. Please try again."));
-  child.stderr.resume();
-  let output = "";
-  child.stdout.on("data", (chunk) => {
-    output += chunk;
-    const lines = output.split(/\r?\n/);
-    output = lines.pop();
-    for (const line of lines) {
-      const match = /^WARM_ACTIVE:(\d+)$/.exec(line);
-      if (match) {
-        state.active = true;
-        state.strength = Number(match[1]);
-        if (state.strength === state.requested) state.finish(null);
-      } else if (["WARM_RESTORED", "WARM_RELEASED"].includes(line)) {
-        state.released = true;
-        state.active = false;
-      } else if (line === "COLOR_CONFLICT") {
-        state.active = false;
-        state.finish("Another screen filter is active. Pause it before using warmth.");
-      }
-    }
-  });
-  state.closed = new Promise((resolve) => {
-    child.once("error", () => state.finish("The Windows warmth helper could not start."));
-    child.once("close", (code) => {
-      state.active = false;
-      state.finish("Windows did not confirm warmth. Check the desktop session and other screen filters.");
-      if (comfortWarm === state) comfortWarm = null;
-      resolve(code);
-    });
-  });
-  const warning = await requestComfortWarmth(state, strength, true);
-  if (warning) throw new Error(warning);
-}
-
-const comfortController = createComfortController({
-  read: () => readJson(comfortPath, null),
-  write: async (settings) => {
-    await writeJson(comfortPath + ".tmp", settings);
-    await fs.rename(comfortPath + ".tmp", comfortPath);
-  },
-  capture: () => captureTelemetry({ maxAgeMs: 3000, skipNetwork: true }),
-  warmth: () => ({ active: Boolean(comfortWarm?.active), strength: comfortWarm?.strength ?? null }),
-  setWarmth: setComfortWarmth,
-  setTheme: async (theme) => {
-    const result = await runPowerShellScript(comfortScript, ["-Action", theme || "restore"], { timeoutMs: 12000 });
-    if (!result.ok || !["THEME_APPLIED", "THEME_RESTORED"].includes(result.stdout?.trim())) {
-      throw new Error(result.stdout?.trim() === "THEME_CONFLICT"
-        ? "Exit Auto Dark Mode before changing the theme. Only one app should manage appearance."
-        : "Windows did not confirm the theme change. Open PC Control Plane as the signed-in desktop user.");
-    }
-  },
-  audit: appendAudit
-});
-export const getDesktopComfort = () => comfortController.get();
-export const setDesktopComfort = (body) => comfortController.set(body);
-const tickDesktopComfort = (telemetry) => comfortController.tick(telemetry);
 
 export async function labIrqApply() {
   const telemetry = await captureTelemetry({ maxAgeMs: 15000 });
@@ -705,4 +597,3 @@ export async function labMouseRestore() {
   });
   return withMouseRestoreState(result.ok ? { ...result, message: "Restored the saved mouse baseline." } : result);
 }
-export { tickDesktopComfort };

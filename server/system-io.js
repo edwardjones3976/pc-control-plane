@@ -2,11 +2,12 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { dataDir, diagnosticTrapsDir, plansDir, workspaceRoot } from "./config.js";
+import { monitorOnly, dataDir, diagnosticTrapsDir, plansDir, workspaceRoot } from "./config.js";
 
 const MAX_BUFFER = 1024 * 1024 * 8;
 
 export function runFile(file, args, options = {}) {
+  if (monitorOnly) throw new Error("External controls disabled in monitor mode.");
   return new Promise((resolve) => {
     execFile(
       file,
@@ -33,6 +34,7 @@ export function runFile(file, args, options = {}) {
 }
 
 export async function runPowerShell(command, options = {}) {
+  if (monitorOnly) throw new Error("External controls disabled in monitor mode.");
   const script = String(command || "");
   if (script.length < 6000) {
     return runFile(
@@ -59,6 +61,7 @@ export function runPowerShellScript(scriptPath, args = [], options = {}) {
 }
 
 export function spawnPowerShellScript(scriptPath, args = []) {
+  if (monitorOnly) throw new Error("External controls disabled in monitor mode.");
   const child = spawn(
     "powershell.exe",
     ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, ...args],

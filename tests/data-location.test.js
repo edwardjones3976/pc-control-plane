@@ -113,7 +113,7 @@ test("managed read-only engine answers health, refuses writes and drains on EOF"
     const health = await fetch(origin + "/api/health", { headers: { "x-pc-probe-key": key }, signal: deadline });
     assert.equal(health.status, 200);
     assert.deepEqual(await health.json(), { pid: child.pid, mode: "read-only", observer: { running: false } });
-    for (const route of ["/", "/comfort", "/lab", "/app.js", "/api/status"]) {
+    for (const route of ["/", "/lab", "/app.js", "/api/status"]) {
       const response = await fetch(origin + route, {
         headers: { "x-pc-probe-key": key }, redirect: "manual", signal: deadline
       });

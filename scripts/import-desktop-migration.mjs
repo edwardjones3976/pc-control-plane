@@ -61,14 +61,13 @@ function projectState(saved) {
 
 const projected = new Map();
 for (const file of manifest.files) {
-  if (file.name !== "desktop-comfort.json" && file.name !== "state.json") continue;
+  if (file.name !== "state.json") continue;
   const bytes = await fs.readFile(path.join(snapshot, file.name));
   if (createHash("sha256").update(bytes).digest("hex") !== file.sha256)
     throw new Error(`Preferences changed during verification: ${file.name}`);
   const saved = JSON.parse(bytes.toString("utf8"));
   if (!isObject(saved)) throw new Error(`Invalid preferences: ${file.name}`);
-  projected.set(file.name, file.name === "state.json"
-    ? projectState(saved) : { ...saved, enabled: false, override: null });
+  projected.set(file.name, projectState(saved));
 }
 
 await fs.mkdir(target);

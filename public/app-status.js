@@ -1,21 +1,28 @@
+import { isStaleSample } from "./inventory.js";
 import { createRefreshGate, monitoringState, setMarkup } from "./render-state.js";
 import { state, TELEMETRY_STABLE_PAINT_DELAY_MS } from "./app-state.js";
 import { SESSION_ID, superseded, api, handleSuperseded } from "./app-session.js";
 import { $, showToast, isRendered } from "./app-dom.js";
 import { renderNetworkQuality } from "./network-quality.js";
-import { render, renderTelemetry, updateHistory, healthToneClass } from "./app-shell.js";
+import { render, renderHardwareProfileRow, renderTelemetry, updateHistory, healthToneClass } from "./app-shell.js";
 
 export { isRendered };
 
 export function renderConnectionStatus() {
-  const sampledAt = Date.parse(state.status?.telemetry?.capturedAt);
   const connection = monitoringState({
     receivedAt: state.lastUpdateAt,
     failed: state.connectionFailed,
-    cached: Boolean(state.status && (state.status.telemetry?.stale || !Number.isFinite(sampledAt) || Date.now() - sampledAt > 20000)),
+    cached: Boolean(state.status && isStaleSample(state.status.telemetry, Date.now())),
     observerRunning: state.status?.observer?.running,
     superseded
   });
+  const monitorOnly = Boolean(state.status?.app?.monitorOnly);
+  $("modePanel").inert = monitorOnly;
+  if (monitorOnly && connection.kind === "paused") {
+    connection.label = "Monitoring only";
+    connection.readings = "Live";
+    connection.message = "Controls, automation and advanced diagnostics paused.";
+  }
   const service = $("serviceStatus");
   const previousKind = service.dataset.state;
   service.dataset.state = connection.kind;
@@ -34,12 +41,13 @@ export function renderConnectionStatus() {
   const health = state.status?.policy?.health;
   if (health) {
     const current = connection.kind === "live" || connection.kind === "paused";
-    const label = current ? health.state : `Last: ${health.state}`;
+    const label = monitorOnly && health.reasons?.[0] === "No active network adapter was detected." ? "Limited" : current ? health.state : `Last: ${health.state}`;
     if ($("healthText").textContent !== label) $("healthText").textContent = label;
     $("healthText").style.color = current ? healthToneClass(health.tone) : "var(--muted)";
     $("healthIcon").style.color = current ? healthToneClass(health.tone) : "var(--muted)";
   }
   if (state.status && previousKind !== connection.kind) {
+    renderHardwareProfileRow(state.status);
     renderNetworkQuality($("networkMeter"), state.status, { monitoringAvailable: connection.kind === "live" || connection.kind === "paused" });
   }
 }
@@ -195,7 +203,7 @@ export function ingestFastSample(sample) {
 }
 
 export async function discoverWorkloadSilently() {
-  if (state.workloadDiscovery) return;
+  if (state.status?.app?.monitorOnly || state.workloadDiscovery) return;
   try {
     state.workloadDiscovery = await api("/api/workload/discover");
     render();

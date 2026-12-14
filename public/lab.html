@@ -9,19 +9,24 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PC Control Plane — Performance Lab</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css" />
   <style>
     /* Lab-local layout only; palette and components come from styles.css. */
     .lab-shell { max-width: 1180px; margin: 0 auto; padding: 18px 22px 60px; }
-    .lab-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 4px; }
-    .lab-head h1 { font-size: 20px; margin: 0; }
-    .lab-head a { font-size: 12px; opacity: 0.75; }
-    .lab-sub { font-size: 12px; opacity: 0.65; margin: 0 0 18px; }
-    .lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
-    .lab-card { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); border-radius: 8px; padding: 14px 16px; }
-    .lab-card h2 { font-size: 13px; margin: 0 0 4px; letter-spacing: 0.4px; text-transform: uppercase; opacity: 0.85; }
-    .lab-card p.hint { font-size: 11.5px; opacity: 0.6; margin: 0 0 10px; line-height: 1.45; }
-    .lab-card button { background: rgba(79,195,247,0.12); color: var(--accent, #4fc3f7); border: 1px solid rgba(79,195,247,0.35); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 12px; cursor: pointer; }
+    .lab-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding-block: 12px 18px; border-bottom: 1px solid var(--border); }
+    .lab-head h1 { font-size: 1.65rem; margin: 0 auto 0 0; letter-spacing: -.03em; }
+    .lab-head a { color: var(--cyan); font-size: .875rem; text-decoration: none; padding-block: 8px; }
+    .lab-head a:hover { text-decoration: underline; }
+    .lab-sub { font-size: .9rem; color: var(--muted); margin: 16px 0 22px; line-height: 1.55; }
+    .lab-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px,100%), 1fr)); gap: 16px; counter-reset: lab; }
+    .lab-card { min-width: 0; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px; }
+    .lab-card h2 { display: flex; align-items: center; gap: 10px; font-size: 1rem; margin: 0 0 8px; letter-spacing: -.01em; }
+    .lab-card h2::before { counter-increment: lab; content: counter(lab, decimal-leading-zero); color: var(--cyan); font: 600 .8rem Consolas, monospace; }
+    .lab-card p.hint { font-size: .875rem; color: var(--muted); margin: 0 0 14px; line-height: 1.5; }
+    .lab-card select { min-width: 0; max-width: 100%; }
+    .lab-card button, .lab-card select { min-height: 38px; }
+    .lab-card button { background: rgba(79,195,247,0.12); color: var(--accent, #4fc3f7); border: 1px solid rgba(79,195,247,0.35); border-radius: 8px; padding: 6px 12px; font: inherit; font-weight: 600; font-size: .84rem; cursor: pointer; }
     .lab-card button:hover { background: rgba(79,195,247,0.22); }
     .lab-card button[disabled] { opacity: 0.4; cursor: wait; }
     .lab-out { margin-top: 10px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; opacity: 0.9; max-height: 300px; overflow: auto; }
@@ -31,7 +36,16 @@
     .lab-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.05); }
     .lab-row small { opacity: 0.6; }
     .cage-btn { margin-left: 8px; padding: 2px 8px !important; font-size: 11px !important; }
-    .mouse-card { grid-column: 1 / -1; }
+    .mouse-card, .lab-card:first-child, .lab-card:last-child { grid-column: 1 / -1; }
+    .lab-card:first-child, .lab-card details { font-size: .875rem; color: var(--muted); }
+    .lab-card:first-child h2 { color: var(--text); }
+    .lab-card:first-child select { border: 1px solid var(--border-strong); padding: 6px; background: var(--bg-1); border-radius: 8px; margin: 4px; max-width: calc(100% - 8px); }
+    .lab-card:first-child button { margin-block: 4px; }
+    .lab-card summary { cursor: pointer; padding-top: 6px; }
+    .lab-card a { color: var(--cyan); }
+    #lab-inventory { color: var(--text); padding-left: 12px; border-left: 3px solid var(--cyan); font-size: .9rem; line-height: 1.6; margin: 18px 0; }
+    #lab-inventory span { display: block; color: var(--muted); }
+
     .mouse-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 2px 0 12px; }
     .mouse-device { min-width: 0; font-size: 12px; font-weight: 700; color: #dce7ed; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .mouse-runtime { flex: 0 0 auto; padding: 3px 8px; border: 1px solid rgba(129,199,132,0.35); border-radius: 999px; color: #81c784; font-size: 10.5px; }
@@ -51,7 +65,9 @@
     @media (max-width: 760px) {
       .lab-shell { padding-inline: 12px; }
       .lab-grid { grid-template-columns: 1fr; }
+      .mouse-head, .mouse-control label { flex-wrap: wrap; }
       .mouse-controls { grid-template-columns: 1fr; }
+      .lab-card { padding: 14px; }
       .mouse-options { align-items: flex-start; flex-direction: column; }
       .mouse-actions { justify-content: flex-start; }
     }
@@ -61,10 +77,10 @@
   <div class="lab-shell">
     <div class="lab-head">
       <h1>Performance Lab</h1>
-      <a href="/">&larr; back to control plane</a>
-      <a href="/comfort">Desktop Comfort</a>
+      <a href="/">&larr; PC Control Plane</a>
     </div>
-    <p class="lab-sub">On-demand local tools. Measurements run only when requested; controls change only the setting you explicitly apply and keep a restore path.</p>
+
+    <div id="lab-inventory"></div>
     <div class="lab-grid">
 
       <section class="lab-card">
@@ -73,6 +89,7 @@
         <select id="recovery-adapter" disabled><option value="">Select an adapter</option></select>
         <button id="recovery-refresh">Refresh adapters</button>
         <button id="recovery-restart" disabled>Restart adapter</button>
+        <div id="adapter-selection"></div>
         <p class="lab-out" id="out-recovery" role="status"></p>
         <details>
           <summary>Windows Network Reset (last resort)</summary>
@@ -85,7 +102,7 @@
       <!-- -->
       <div class="lab-card mouse-card" id="mouse-card">
         <h2>Mouse Tuning</h2>
-        <p class="hint">Quick local adjustments for the connected gaming mouse. Dragging is preview-only; Apply makes one short local call, then the helper exits.</p>
+        <p class="hint">Changes take effect when you select Apply.</p>
         <div class="mouse-head">
           <div class="mouse-device" id="mouse-device">Detecting mouse...</div>
           <div class="mouse-runtime">No background process</div>
@@ -118,54 +135,54 @@
             <button id="mouse-apply" class="primary" type="button">Apply settings</button>
           </div>
         </div>
-        <div class="mouse-status" id="mouse-status" role="status" aria-live="polite">Reading the local mouse...</div>
+        <div class="mouse-status" id="mouse-status" role="status" aria-live="polite">Reading mouse settings…</div>
       </div>
 
       <div class="lab-card">
         <h2>Frame Delivery</h2>
-        <p class="hint">How frames actually reach the screen. Composed Flip = the compositor is adding ~1 frame of latency (borderless done wrong). With Reflex titles, also shows measured click-to-photon input latency. Run while a game or video is on screen.</p>
+        <p class="hint">Run during a game or video. Input latency requires Reflex support.</p>
         <button data-run="frames">Measure (6s capture)</button>
         <div class="lab-out" id="out-frames"></div>
       </div>
 
       <div class="lab-card">
-        <h2>GPU Thieves</h2>
-        <p class="hint">Per-process 3D-engine usage — who is rendering besides your game. Wallpaper engines, overlay replays, and forgotten browser tabs show up here. Takes ~2s.</p>
-        <button data-run="gpu-thieves">Name the thieves</button>
+        <h2>GPU usage</h2>
+        <p class="hint">3D engine use by process.</p>
+        <button data-run="gpu-thieves">Check GPU usage</button>
         <div class="lab-out" id="out-gpu-thieves"></div>
       </div>
 
       <div class="lab-card">
         <h2>Interruptions</h2>
-        <p class="hint">Focus-steal forensics: every window that took the foreground during a competitive session, with its process. Eco-cage a repeat offender to throttle it in the background without killing it.</p>
-        <button data-run="interruptions">Who interrupted me?</button>
+        <p class="hint">Review foreground changes during gaming.</p>
+        <button data-run="interruptions">View interruptions</button>
         <div class="lab-out" id="out-interruptions"></div>
       </div>
 
       <div class="lab-card">
-        <h2>Refresh-Rate Guard</h2>
-        <p class="hint">Panels silently fall back to 60 Hz after driver updates and cable re-plugs. Checks every display's current Hz against its panel maximum at the current resolution.</p>
+        <h2>Display refresh rates</h2>
+        <p class="hint">Compare current and maximum refresh rates.</p>
         <button data-run="hz-check">Check displays</button>
         <div class="lab-out" id="out-hz-check"></div>
       </div>
 
       <div class="lab-card">
         <h2>VRAM Headroom</h2>
-        <p class="hint">VRAM eviction is stutter. Names the processes holding dedicated VRAM and how much headroom the 12&nbsp;GB card has left.</p>
+        <p class="hint">Dedicated GPU memory by process.</p>
         <button data-run="vram">Check VRAM</button>
         <div class="lab-out" id="out-vram"></div>
       </div>
 
       <div class="lab-card">
-        <h2>Install Locality</h2>
-        <p class="hint">Benchmarks each drive's real read speed and maps which titles live where — a heavy title on the slowest drive costs load time every day. Takes up to a minute.</p>
+        <h2>Drive performance</h2>
+        <p class="hint">Read speed and installed games by drive. Allow up to one minute.</p>
         <button data-run="drive-bench">Benchmark drives</button>
         <div class="lab-out" id="out-drive-bench"></div>
       </div>
 
       <div class="lab-card">
-        <h2>Interrupt Shepherding</h2>
-        <p class="hint">Steers NIC interrupts to the top CPU cores, away from core 0's kernel DPC traffic and the cores your game's threads favor. GPU stays on MSI-X defaults deliberately. Apply restarts the adapter (~2s blip) and is refused while a game is live. Fully revertible.</p>
+        <h2>Network interrupt affinity</h2>
+        <p class="hint">Applying this restarts the network adapter. Unavailable during gameplay.</p>
         <button data-run="irq">Audit</button>
         <button data-irq-action="apply">Apply</button>
         <button data-irq-action="revert">Revert</button>
@@ -179,14 +196,20 @@
     const esc = (value) => String(value ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     const out = (id) => document.getElementById("out-" + id);
 
+    const inventory = document.getElementById("lab-inventory");
     const call = createControlClient();
 
     const adapter = document.getElementById("recovery-adapter");
     const refreshAdapters = document.getElementById("recovery-refresh");
     const restartAdapter = document.getElementById("recovery-restart");
-    adapter.addEventListener("change", () => { restartAdapter.disabled = !adapter.value; });
+    const selection = document.getElementById("adapter-selection");
+    adapter.addEventListener("change", () => {
+      restartAdapter.disabled = !adapter.value;
+      selection.textContent = adapter.value ? adapter.selectedOptions[0].textContent : "";
+    });
     refreshAdapters.addEventListener("click", async () => {
       refreshAdapters.disabled = adapter.disabled = restartAdapter.disabled = true;
+      selection.textContent = "";
       adapter.replaceChildren(new Option("Select an adapter", ""));
       out("recovery").textContent = "Reading adapters...";
       try {
@@ -286,7 +309,7 @@
 
     async function loadMouseControls() {
       mouseSetBusy(true);
-      mouseMessage("Reading the local mouse...");
+      mouseMessage("Reading mouse settings…");
       try {
         renderMouseStatus(await call("/api/lab/mouse"));
       } catch (error) {
@@ -365,7 +388,7 @@
       "gpu-thieves"(r) {
         if (!r.ok) return `<span class="warn">${esc(r.error)}</span>`;
         let html = r.game ? `<span class="good">Game: ${esc(r.game.name)} — ${r.game.gpu3dPct}% 3D</span>\n` : "";
-        if (!r.thieves.length) return html + `<span class="good">No other process is using the 3D engine. Clean.</span>`;
+        if (!r.thieves.length) return html + `<span class="good">No other 3D activity.</span>`;
         for (const t of r.thieves) html += `<div class="lab-row"><span>${esc(t.name || "pid " + t.pid)}</span><span class="warn">${t.gpu3dPct}% 3D</span></div>`;
         return html;
       },
@@ -376,7 +399,7 @@
           if (s.isGame) continue;
           html += `<div class="lab-row"><span>${esc(s.name || "?")} <small>${esc((s.title || "").slice(0, 40))}</small></span>` +
             `<span><small>${esc((s.at || "").slice(11, 19))} UTC</small>` +
-            `<button class="cage-btn" data-cage-pid="${Number(s.pid)}" data-cage-name="${esc(s.name)}">Eco-cage</button></span></div>`;
+            `<button class="cage-btn" data-cage-pid="${Number(s.pid)}" data-cage-name="${esc(s.name)}">Limit background use</button></span></div>`;
         }
         return html || `<span class="good">Only the game held focus. No interruptions.</span>`;
       },
@@ -449,7 +472,7 @@
     });
 
     const irqAct = async (which) => {
-      if (which === "apply" && !confirm("Steer NIC interrupts to the top cores? The adapter restarts (~2s network blip). Refused automatically while a game is live.")) return;
+      if (which === "apply" && !confirm("Apply network interrupt settings? This briefly disconnects the adapter.")) return;
       const el = out("irq");
       el.textContent = "Working\u2026";
       try {
@@ -462,7 +485,7 @@
     const cage = async (pid, name) => {
       try {
         const r = await call("/api/lab/eco-cage", { method: "POST", body: JSON.stringify({ pid, name }) });
-        alert(r.ok ? `${name} eco-caged: throttled in the background, not killed. Click again in Interruptions to verify.` : `Refused: ${r.error}`);
+        alert(r.ok ? `${name} background usage limited.` : `Refused: ${r.error}`);
       } catch (error) { alert(error.message); }
     };
     document.addEventListener("click", async (event) => {
@@ -474,7 +497,22 @@
         else await cage(Number(button.dataset.cagePid), button.dataset.cageName);
       } finally { button.disabled = false; }
     });
-    loadMouseControls();
+    const status = await call("/api/status").catch(() => null);
+    const system = status?.telemetry?.system;
+    const info = status?.hardwareProfile?.deviceInventory ? await call("/api/devices").catch(() => null) : null;
+    inventory.textContent = [system?.cpuName, system?.ramTotalGB && system.ramTotalGB + " GB RAM",
+      ...((info?.inventory?.gpus || []).map(g => g.name)),
+      ...((info?.inventory?.volumes || []).map(v => v.root))].filter(Boolean).join(" · ") || "Device readings unavailable";
+    if (!status || status.app?.monitorOnly) {
+      const notice = document.createElement("p");
+      notice.className = "lab-sub";
+      notice.textContent = !status ? "Disconnected. Controls are paused." : "Monitoring only. Diagnostics and controls are paused.";
+      inventory.after(notice);
+      document.querySelectorAll(".lab-grid button, .lab-grid select, .lab-grid input").forEach(el => el.disabled = true);
+      mouseMessage("");
+    } else {
+      loadMouseControls();
+    }
   </script>
   <!-- -->
 </body>

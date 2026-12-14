@@ -4,8 +4,9 @@ import http from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { setTimeout as waitForRetry } from "node:timers/promises";
 import path from "node:path";
+import { readDevices } from "./device-inventory.js";
 import { fileURLToPath } from "node:url";
-import { auditDisplayDays, dataDir, modes, publicDir, statePath } from "./config.js";
+import { monitorOnly, auditDisplayDays, dataDir, modes, publicDir, statePath } from "./config.js";
 import { renderReadableAuditExport } from "./audit-export.js";
 import { drainAuditWrites } from "./audit-archive.js";
 import { handleStream, notifyChange, getLiveState, isActiveSession, stopLiveTelemetry } from "./live.js";
@@ -41,8 +42,6 @@ import {
   rescanGames,
   setGameVerdict,
   labFrameCheck,
-  getDesktopComfort,
-  setDesktopComfort,
   labNetworkAdapters,
   labRestartAdapter,
   labIrqAudit,
@@ -193,8 +192,21 @@ async function assertManagedDirectories() {
   }
 }
 
+const monitorRoutes = new Set([
+  "/api/stream", "/api/devices", "/api/live", "/api/health", "/api/status",
+  "/api/why", "/api/simulate", "/api/architecture", "/api/modes", "/api/audit",
+  "/api/self-health", "/api/self-treatment", "/api/efficacy", "/api/learning/apps",
+  "/api/learning/history", "/api/learning/incidents", "/api/sessions/health/history"
+]);
+
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || `${host}:${port}`}`);
+  if (monitorOnly && (req.method !== "GET" || !monitorRoutes.has(url.pathname))) {
+    const unavailable = req.method !== "GET" || url.pathname.startsWith("/api/lab/") || ["/api/games", "/api/workload/discover", "/api/diagnostics/failures", "/api/attribution", "/api/updates"].includes(url.pathname);
+    sendJson(res, unavailable ? 503 : 404, { ok: false, message: unavailable
+      ? "Monitoring only. Controls and advanced diagnostics are paused." : "API route not found." });
+    return;
+  }
   if (req.method === "POST") {
     const sid = req.headers["x-pc-session"] || "";
     if (!isActiveSession(sid)) {
@@ -216,6 +228,14 @@ async function handleApi(req, res) {
     if (req.method === "POST") await readBody(req);
     if (req.method === "GET" && url.pathname === "/api/stream") {
       handleStream(req, res);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/devices") {
+      try {
+        sendJson(res, 200, { ok: true, inventory: await readDevices() });
+      } catch {
+        sendJson(res, 503, { ok: false, message: "Device readings unavailable." });
+      }
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/live") {
@@ -246,14 +266,6 @@ async function handleApi(req, res) {
     }
     if (req.method === "POST" && url.pathname === "/api/lab/restart-adapter") {
       sendJson(res, 200, await labRestartAdapter(await readBody(req)));
-      return;
-    }
-    if (req.method === "GET" && url.pathname === "/api/desktop-comfort") {
-      sendJson(res, 200, await getDesktopComfort());
-      return;
-    }
-    if (req.method === "POST" && url.pathname === "/api/desktop-comfort") {
-      sendJson(res, 200, await setDesktopComfort(await readBody(req)));
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/lab/frames") {
@@ -538,11 +550,6 @@ export async function createServer({ ready = () => true, apiHandler = handleApi,
         await apiHandler(req, res);
         return;
       }
-      if (req.method === "GET" && req.url?.split("?")[0] === "/comfort") {
-        res.writeHead(302, { Location: "/comfort.html" });
-        res.end();
-        return;
-      }
       if (req.method === "GET" && req.url?.split("?")[0] === "/lab") {
         res.writeHead(302, { Location: "/lab.html" });
         res.end();
@@ -631,7 +638,7 @@ async function readSavedMode() {
   return { status: "unavailable", modeId: null };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = process.argv[1] && fsSync.existsSync(process.argv[1]) && fsSync.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain && process.argv.includes("--read-engine-state")) {
   if (process.argv.length !== 3) {
     console.error("--read-engine-state must be used alone.");

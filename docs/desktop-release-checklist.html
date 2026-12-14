@@ -4,6 +4,7 @@
 <title>PC Control Plane desktop release checklist</title>
 <main>
 <h1>Desktop release checklist</h1>
+<p>Historical checks for the legacy shell. See the README for the standalone hardware monitor.</p>
 <h2>Packaged offline preview</h2>
 <p>Native smoke: launch the published executable with <code>--offline-smoke</code> and wait for exit. Exit 0 verified all three pages rendered, the shared client module loaded, and engine calls returned a disconnected state without transport. Tested DLL SHA-256: <code>E970DF7255EC8BCB08E6B923AF34DF6504CA52B60E41BA8FDFC5CBBDE76D5C59</code>. The earlier direct-fetch check failed before the shared client handled offline requests.</p>
 <p>Run the published executable with <code>--offline-preview</code> to select bundled pages instead of the legacy connected preview. Cockpit, Performance Lab, and Comfort share the bundled public assets. In this mode engine requests return an unavailable response, and external requests are blocked. Windows controls and live telemetry are not connected.</p>
@@ -17,7 +18,6 @@
 <tr><td>Telemetry and audit</td><td>Status and live endpoints supply hardware data; audit endpoints expose history and export.</td><td>Existing views embedded. Session-claiming stream and downloads blocked in preview; live parity and export remain open.</td></tr>
 <tr><td>Performance Lab</td><td>Lab routes cover frame capture, mouse settings, IRQ, GPU and storage diagnostics. Confirm action-specific native readback and restoration before migration.</td><td>Read-only preview; native mutation parity remains open.</td></tr>
 <tr><td>Network recovery</td><td>Adapter restart route checks selected identity, reports restart/link state and follows up with diagnosis. Network Reset hands off to Windows.</td><td>Native Settings shortcut only for recovery in preview.</td></tr>
-<tr><td>Desktop Comfort</td><td>Comfort route persists preferences; observer and Windows helper apply and verify theme and tint. Solar calculations and manual override tests remain in the suite.</td><td>Read-only preview; production session ownership and location permission remain open.</td></tr>
 <tr><td>Admin Toolkit</td><td>Fixed Windows Settings links for power, display, sound, network, startup and updates.</td><td>No service/device writes, WUA installation, elevation broker or automated admin actions.</td></tr>
 <tr><td>Static files</td><td>Static file path containment now uses a relative path boundary rather than string-prefix matching.</td><td>Existing app tests pass; no disruptive live security or hardware tests performed.</td></tr>
 </tbody>
