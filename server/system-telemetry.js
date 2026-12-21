@@ -90,9 +90,38 @@ export function buildInactivityStatus({ telemetry = {}, observer = {}, nowMs = D
   };
 }
 
+function fanList(value) {
+  if (Array.isArray(value)) return value.filter((row) => row && typeof row === "object");
+  if (value && typeof value === "object") return [value];
+  return [];
+}
+
+// PowerShell ConvertTo-Json unwraps a one-element collection into a lone object.
+// A board that exposes one fan then looks like it has no fan telemetry.
+export function normalizeFanTelemetry(fans) {
+  if (!fans || typeof fans !== "object" || Array.isArray(fans)) return fans ?? null;
+  const rpm = fanList(fans.rpm);
+  const controls = fanList(fans.controls);
+  const speeds = rpm.map((row) => Number(row.rpm)).filter((value) => Number.isFinite(value) && value > 0);
+  const normalized = { ...fans, rpm, controls };
+  if (rpm.length) normalized.count = rpm.length;
+  if (controls.length) normalized.controlCount = controls.length;
+  if (speeds.length) {
+    normalized.maxRpm = Math.max(...speeds);
+    normalized.averageRpm = Math.round(speeds.reduce((sum, value) => sum + value, 0) / speeds.length);
+  }
+  if (rpm.length + controls.length > 0) {
+    normalized.available = true;
+    normalized.status = "available";
+  }
+  return normalized;
+}
+
 export function summarizeFanTelemetry(fans = {}, host = {}) {
-  const rpmRows = Array.isArray(fans.rpm) ? fans.rpm : [];
-  const controlRows = Array.isArray(fans.controls) ? fans.controls : [];
+  const normalized = normalizeFanTelemetry(fans) || {};
+  const rpmRows = Array.isArray(normalized.rpm) ? normalized.rpm : [];
+  const controlRows = Array.isArray(normalized.controls) ? normalized.controls : [];
+  fans = normalized;
   const fanCount = Number.isFinite(Number(fans.count)) ? Number(fans.count) : rpmRows.length;
   const controlCount = Number.isFinite(Number(fans.controlCount)) ? Number(fans.controlCount) : controlRows.length;
   const maxRpmValue = Number(fans.maxRpm);
