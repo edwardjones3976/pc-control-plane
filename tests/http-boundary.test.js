@@ -63,7 +63,7 @@ test("managed HTTP routes only authorized health requests to the handler", async
   await fixture(async ({ request, json, calls }) => {
     assert.equal((await request("/api/health")).status, 401);
     const headers = { ...json, "x-test-authorized": "yes" };
-    assert.equal((await request("/comfort", { headers })).status, 403);
+    assert.equal((await request("/lab", { headers })).status, 403);
     assert.equal((await request("/api/status", { headers })).status, 403);
     assert.equal((await request("/api/mode/apply", { method: "POST", headers, body: "{}" })).status, 403);
     assert.equal(calls(), 0);
@@ -155,7 +155,7 @@ test("unexpected handler exceptions are contained and not disclosed", async () =
     assert.equal(result.status, 500);
     assert.doesNotMatch(result.text, /private internal detail/);
     assert.equal((await request("/")).status, 200);
-    assert.equal((await request("/comfort")).headers.location, "/comfort.html");
+    assert.equal((await request("/removed-page")).status, 404);
     assert.equal((await request("/lab")).headers.location, "/lab.html");
   }, { apiHandler: async () => { throw new Error("private internal detail"); } });
 });

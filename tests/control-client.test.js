@@ -18,7 +18,7 @@ test("shared client sends the owner session and preserves verified results", asy
   assert.deepEqual(await request("/api/lab/mouse/apply", { method: "POST", body: '{"pointerSpeed":10}' }), { ok: true, applied: { pointerSpeed: 10 } });
 });
 
-test("a readable Desktop Comfort problem is returned instead of a failed 200", async () => {
+test("a readable problem payload is returned when the caller accepts it", async () => {
   const status = {
     ok: false,
     settings: { enabled: true, day: "07:00", evening: "20:00", strength: 85 },
@@ -91,7 +91,7 @@ test("remote destinations, unsupported methods and malformed settings never leav
 });
 
 test("all pages use the shared request helper; Lab markup never interpolates executable handlers", async () => {
-  for (const file of ["app.js", "comfort.js", "lab.html"]) {
+  for (const file of ["app.js", "lab.html"]) {
     const source = await fs.readFile(new URL(`../public/${file}`, import.meta.url), "utf8");
     assert.match(source, /import \{ createControlClient \} from "\.\/control-client.js"/);
     assert.doesNotMatch(source, /await fetch\(/);

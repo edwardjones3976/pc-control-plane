@@ -459,19 +459,6 @@ internal static class Program
                     core.SetVirtualHostNameToFolderMapping(AssetHost, System.IO.Path.Combine(AppContext.BaseDirectory, "public"), CoreWebView2HostResourceAccessKind.Deny);
                 core.NavigationStarting += (_, e) =>
                 {
-                    if (e.Uri == "ms-settings:nightlight")
-                    {
-                        e.Cancel = true;
-                        if (e.IsUserInitiated &&
-                            Uri.TryCreate(core.Source, UriKind.Absolute, out var source) &&
-                            (Offline ? Packaged(core.Source) : Local(core.Source)) &&
-                            source.AbsolutePath == "/comfort.html")
-                        {
-                            try { Process.Start(new ProcessStartInfo("ms-settings:nightlight") { UseShellExecute = true }); }
-                            catch { MessageBox.Show("Windows could not open Night Light settings."); }
-                        }
-                        return;
-                    }
                     e.Cancel = !(Offline ? Packaged(e.Uri) : Local(e.Uri));
                     if (!Offline || e.Cancel) return;
                     var uri = new Uri(e.Uri);
@@ -506,7 +493,7 @@ internal static class Program
                 };
                 if (Smoke)
                 {
-                    string[] pages = ["/index.html", "/lab.html", "/comfort.html"];
+                    string[] pages = ["/index.html", "/lab.html"];
                     int step = 0;
                     core.NavigationCompleted += async (_, e) =>
                     {
@@ -583,7 +570,6 @@ internal static class Program
             });
         AddButton(nav, "Performance", () => Browse("/lab"));
         AddButton(nav, "Network", () => Native("Network", "Use the cockpit for network readings. Open Windows Network settings to manage adapters.", true));
-        AddButton(nav, "Comfort", () => Browse("/comfort"));
         AddButton(nav, "Admin Toolkit", () => Native("Admin Toolkit", "These shortcuts open Windows Settings. This preview cannot change services, devices, or updates.", true));
         AddButton(nav, "Settings", () => Native("Settings", "Closing the window keeps the desktop preview in the notification area. Exit from the tray to close it."));
         AddButton(nav, "Worker status", async () =>
@@ -638,7 +624,6 @@ internal static class Program
     {
         "/" => "/index.html",
         "/lab" => "/lab.html",
-        "/comfort" => "/comfort.html",
         _ => route
     };
 

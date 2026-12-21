@@ -11,6 +11,14 @@ export let api = null;
 export let onCloseStream = null;
 export let onRenderConnection = null;
 
+export function setOnCloseStream(fn) {
+  onCloseStream = typeof fn === "function" ? fn : null;
+}
+
+export function setOnRenderConnection(fn) {
+  onRenderConnection = typeof fn === "function" ? fn : null;
+}
+
 export function handleSuperseded(message) {
   if (superseded) return;
   superseded = true;

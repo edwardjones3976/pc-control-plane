@@ -118,6 +118,32 @@ async function findOnPath() {
   return null;
 }
 
+async function getUserLocalAppDataDirs() {
+  const dirs = [];
+  const seen = new Set();
+  const add = (dir) => {
+    if (!dir) return;
+    const key = dir.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      dirs.push(dir);
+    }
+  };
+  add(process.env.LOCALAPPDATA || "");
+  try {
+    const usersRoot = path.dirname(os.homedir());
+    const entries = await fs.readdir(usersRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (/^(all users|default|default user|public)$/i.test(entry.name)) continue;
+      add(path.join(usersRoot, entry.name, "AppData", "Local"));
+    }
+  } catch {
+    // Ignore unreadable parent profile directories.
+  }
+  return dirs;
+}
+
 export async function findPresentMon() {
   const now = Date.now();
   if (cachedPath !== undefined && now - cachedAt < PRESENTMON_DISCOVERY_TTL_MS) {
@@ -129,7 +155,16 @@ export async function findPresentMon() {
     cachedAt = now;
     return cachedPath;
   }
-  for (const dir of unique(COMMON_DIRS)) {
+  const userLocalAppDirs = await getUserLocalAppDataDirs();
+  const dynamicCommonDirs = unique([
+    ...COMMON_DIRS,
+    ...userLocalAppDirs.flatMap((dir) => [
+      path.join(dir, "Microsoft", "WinGet", "Packages", "Intel.PresentMon.Console_Microsoft.Winget.Source_8wekyb3d8bbwe"),
+      path.join(dir, "Microsoft", "WinGet", "Packages", "Intel.PresentMon_Microsoft.Winget.Source_8wekyb3d8bbwe"),
+      path.join(dir, "PresentMon")
+    ])
+  ]);
+  for (const dir of dynamicCommonDirs) {
     for (const name of COMMON_NAMES) {
       const candidate = path.join(dir, name);
       if (await existsExecutable(candidate)) {

@@ -1,3 +1,4 @@
+import { monitorOnly } from "./config.js";
 // SSE hub: fast in-process tier + slower full status while clients are connected.
 import os from "node:os";
 import { execFile } from "node:child_process";
@@ -13,7 +14,7 @@ const clients = new Set();
 let fastTimer = null;
 let statusTimer = null;
 let sessionActive = false;
-let nvidiaAvailable = true;
+let nvidiaAvailable = !monitorOnly;
 let lastCpuTimes = null;
 let pushingStatus = false;
 let pushingFast = false;

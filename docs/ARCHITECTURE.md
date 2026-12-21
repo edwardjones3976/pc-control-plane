@@ -138,11 +138,11 @@ is `MASTER_PRECEDENCE` in `server/precedence.js`.
 | 6 | **Stability dwell** | A candidate must persist before it is applied. |
 | 7 | **Auto-apply cooldown** | Rate-limit on autonomous switches. |
 | 8 | **Workload classification** | The normal driver — only once all the above clear. |
-| 9 | **Comfort / idle / guardrail cap** | Power-saving and learned caution operate last. |
+| 9 | **Idle / guardrail cap** | Power-saving and learned caution operate last. |
 
 Read it as a sentence: **crash/failure → thermal-critical → thermal-hot/strained →
 gaming-hold → band-first → manual-hold → stability-dwell → cooldown → workload →
-comfort/idle.**
+idle.**
 
 ---
 

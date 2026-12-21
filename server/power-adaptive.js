@@ -351,6 +351,7 @@ export function computeAdaptiveTarget({
   competitiveLull = false,
   competitivePlay = false,
   extendedIdle = false,
+  powerLocked = false,
   learningSignal = null,
   trialTier = null,
   titleThermal = null,
@@ -455,6 +456,23 @@ export function computeAdaptiveTarget({
 
   if (manualSelection && manualTier < restFloor && !criticalThermal) {
     tier = Math.min(tier, manualTier);
+  }
+
+  // 3b) Extended idle: a genuinely idle session (input idle for the away window
+  //     and no real load) may rest at the band floor below the kept 03 home base.
+  //     Owner KEEP 2026-11-28: Competitive may rest at its band floor (02) here.
+  //     Mode lock or a user-selected power tier honors the user's choice instead.
+  if (
+    extendedIdle
+    && demand < DEMAND_MODERATE
+    && bandFloor < restFloor
+    && !manualSelection
+    && !powerLocked
+  ) {
+    tier = Math.min(tier, bandFloor);
+    guard = guard
+      ? `${guard}; extended idle rests at ${POWER_LADDER[bandFloor]}`
+      : `extended idle -> rest at ${POWER_LADDER[bandFloor]} to save power`;
   }
 
   if (learningSignal?.guardrailActive && !manualSelection) {
@@ -565,6 +583,7 @@ function buildTarget(modeId, telemetry, policy, learning, demand, gamingOverride
     competitiveLull: lull,
     competitivePlay: play,
     extendedIdle: Boolean(telemetry?.input?.isExtendedIdle),
+    powerLocked: Boolean(policy?.powerControl?.lockedMode),
     learningSignal: signal,
     trialTier: policy?.competitiveTrial?.tier ?? null,
     titleThermal: policy?.gameTitleThermal ?? null,

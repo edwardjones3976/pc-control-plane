@@ -18,9 +18,9 @@ export const dataDir = configuredDataDir ? path.normalize(configuredDataDir) : p
 export const statePath = path.join(dataDir, "state.json");
 export const auditPath = path.join(dataDir, "audit.jsonl");
 export const auditArchiveRoot = process.env.PC_CONTROL_AUDIT_ARCHIVE_DIR ||
-  (configuredDataDir ? path.join(dataDir, "audit-archive") : path.join("G:\\", "PC-Control-Plane", "audit"));
+  path.join(dataDir, "audit-archive");
 export const archiveRoot = process.env.PC_CONTROL_ARCHIVE_DIR ||
-  (configuredDataDir ? path.join(dataDir, "learning-archive") : path.join("G:\\", "PC-Control-Plane", "archive"));
+  path.join(dataDir, "learning-archive");
 export const learnedSessionWindow = (() => {
   const n = Math.round(Number(process.env.PC_CONTROL_LEARN_SESSION_WINDOW || 40));
   return Number.isFinite(n) ? Math.max(10, Math.min(200, n)) : 40;
@@ -275,3 +275,5 @@ export const defaultState = Object.freeze({
     "Firmware, BIOS, voltage, and driver switching are not automated."
   ]
 });
+
+export const monitorOnly = process.env.PC_CONTROL_MONITOR_ONLY === "1";

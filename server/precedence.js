@@ -47,7 +47,7 @@ export const MASTER_PRECEDENCE = Object.freeze([
   { rank: 6, id: "stability-dwell", label: "Mode-switch stability dwell", note: "A candidate must persist for the dwell + confirmations before it is applied." },
   { rank: 7, id: "cooldown", label: "Auto-apply cooldown", note: "Rate-limit between autonomous mode applies." },
   { rank: 8, id: "workload", label: "Workload classification", note: "classifyPriority -> suggestedMode picks the target once all the above clear." },
-  { rank: 9, id: "comfort-idle", label: "Comfort / idle / guardrail cap", note: "Extended-idle sleep, idle-return restore, and the learned-guardrail power cap (caps power, not entry)." }
+  { rank: 9, id: "idle-guard", label: "Idle / guardrail cap", note: "Extended-idle sleep, idle-return restore, and the learned-guardrail power cap (caps power, not entry)." }
 ]);
 
 // ---------------------------------------------------------------------------
@@ -151,7 +151,7 @@ export const AUTONOMY_LEVELS = Object.freeze([
 // ---------------------------------------------------------------------------
 export const MODULE_LAYERS = Object.freeze({
   L0_entry_config: ["index.js", "config.js", "engine-lifecycle.js", "http-boundary.js"],
-  L1_telemetry_capture: ["live.js", "presentmon.js", "updates.js", "hardware-profile.js"],
+  L1_telemetry_capture: ["live.js", "presentmon.js", "updates.js", "hardware-profile.js", "device-inventory.js"],
   L2_classification_policy: [
     "thermal-hierarchy.js", "thermal-trend.js", "failures.js", "failure-prevention.js",
     "failure-proactive-prevention.js", "failure-remediation.js", "policy.js", "invariants.js",
@@ -188,7 +188,6 @@ export const MODULE_LAYERS = Object.freeze({
     "system-automations.js",
     "system-mode.js",
     "system-lab.js",
-    "desktop-comfort.js"
   ],
   L8_frontend: ["public/app.js", "public/index.html", "public/styles.css"]
 });
@@ -291,7 +290,7 @@ function activePrecedenceSignals({ state = {}, policy = {}, adaptivePower = {}, 
     signal("stability-dwell", "Mode switch stability", observer.modeSwitchStability?.target || observer.pendingAutoTarget || "Waiting for repeated confirmation", Boolean(observer.modeSwitchStability?.target || observer.pendingAutoTarget)),
     signal("cooldown", "Mode switch cooldown", "Rate limit active", Boolean(observer.autoApplyCooldown?.active || observer.cooldownActive)),
     signal("workload", "Workload classification", policy.priority?.label || policy.suggestedMode || "Watching current activity", Boolean(policy.priority?.label || policy.suggestedMode)),
-    signal("comfort-idle", "Comfort or idle guard", policy.priority?.label || "Idle and guardrail checks", Boolean(policy.priority?.posture === "inactivity" || policy.priority?.posture === "idle" || policy.learningGuardrail?.active))
+    signal("idle-guard", "Idle guard", policy.priority?.label || "Idle and guardrail checks", Boolean(policy.priority?.posture === "inactivity" || policy.priority?.posture === "idle" || policy.learningGuardrail?.active))
   ].filter(Boolean);
   return signals.slice(0, 5);
 }

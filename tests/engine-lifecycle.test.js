@@ -232,7 +232,6 @@ test("launcher and suite keep safe production defaults and calibrated thresholds
   assert.deepEqual([GAMING_CPU_THERMAL.warm, GAMING_CPU_THERMAL.hot, GAMING_CPU_THERMAL.critical], [89.25, 92.4, 94.5]);
   const system = await read("../server/system.js");
   assert.match(system, /trackObserverTask\(relieveCpu/);
-  assert.match(system, /if \(interactiveDesktop\) trackObserverTask\(tickDesktopComfort/);
   assert.match(system, /interactiveDesktop \? captured : \{ \.\.\.captured, input: null \}/);
   assert.match(await read("../server/index.js"), /startObserverLoop\(undefined, \{ interactiveDesktop: !managed \}\)/);
   assert.match(system, /trackObserverTask\(captureFrameStats/);

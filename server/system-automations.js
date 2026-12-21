@@ -21,7 +21,7 @@ export const defaultAutomations = Object.freeze({
   profileOnLaunch: "competitive"
 });
 
-const fullTimeAutomationLocks = Object.freeze({
+export const fullTimeAutomationLocks = Object.freeze({
   thermalProtection: true,
   crashRecovery: true,
   failureProactivePrevention: true,
@@ -38,7 +38,7 @@ const fullTimeAutomationLocks = Object.freeze({
   profileOnLaunch: "competitive"
 });
 
-const automationValidators = {
+export const automationValidators = {
   thermalProtection: (v) => typeof v === "boolean",
   crashRecovery: (v) => typeof v === "boolean",
   failureProactivePrevention: (v) => typeof v === "boolean",

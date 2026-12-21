@@ -1,14 +1,14 @@
 import { createControlClient } from "./control-client.js";
 import { state } from "./app-state.js";
-import { SESSION_ID, superseded, initControlClient, onCloseStream, onRenderConnection } from "./app-session.js";
+import { SESSION_ID, superseded, initControlClient, setOnCloseStream, setOnRenderConnection } from "./app-session.js";
 import { $, showToast, elapsedSince } from "./app-dom.js";
 import { refresh, discoverWorkloadSilently, openStream, closeStream, renderConnectionStatus, cancelTelemetryAnimation } from "./app-status.js";
 import { bindActions } from "./app-controls.js";
 
 void createControlClient;
 initControlClient();
-onCloseStream = closeStream;
-onRenderConnection = renderConnectionStatus;
+setOnCloseStream(closeStream);
+setOnRenderConnection(renderConnectionStatus);
 
 bindActions();
 

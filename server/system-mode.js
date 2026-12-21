@@ -142,6 +142,17 @@ export function safeAutoTarget(policy, currentModeId, automations = defaultAutom
     return null;
   }
 
+  // Extended inactivity may enter Conservative (owner recover 2026-11-28). A mode
+  // lock already returned above, so locked modes are never idle-switched.
+  // Owner KEEP 2026-11-28: a selected power tier alone does not block idle enter.
+  const posture = typeof policy.priority === "string" ? policy.priority : policy.priority?.posture;
+  if (posture === "inactivity" && policy.suggestedMode === "conservative") {
+    if (currentModeId === "conservative") {
+      return null;
+    }
+    return "conservative";
+  }
+
   // Ordinary workload selection never enters emergency-only Conservative.
   // Overdrive is user-only; an explicitly locked Conservative mode was handled above.
   const target = policy.suggestedMode === "conservative" ? "balanced" : policy.suggestedMode;
@@ -158,6 +169,32 @@ export function safeAutoTarget(policy, currentModeId, automations = defaultAutom
     return target;
   }
   return null;
+}
+
+// Observer post-filter for non-safety targets. Emergency-only Conservative is
+// rewritten to Balanced unless this tick is an extended-inactivity enter.
+// Mode lock still nulls a conflicting target (including idle enters).
+export function refineObserverAutoTarget(target, {
+  modeId = null,
+  powerControl = null,
+  priority = null,
+  safety = false
+} = {}) {
+  if (!target || safety) {
+    return target;
+  }
+  const lockedMode = powerControl?.lockedMode ?? null;
+  const lockTarget = lockedMode === "overdrive" && modeId !== "overdrive" ? "balanced" : lockedMode;
+  if (lockTarget && target !== lockTarget) {
+    return null;
+  }
+  if (target === "conservative" && lockedMode !== "conservative") {
+    const inactivityEnter = priority?.posture === "inactivity";
+    if (!inactivityEnter) {
+      return "balanced";
+    }
+  }
+  return target;
 }
 
 // Rest/homeostasis modes: their useful range is often inside every active workload

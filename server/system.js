@@ -1,3 +1,5 @@
+import { monitorOnly } from "./config.js";
+import { readDevices } from "./device-inventory.js";
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -190,9 +192,6 @@ import {
   labMouseStatus,
   labMouseApply,
   labMouseRestore,
-  getDesktopComfort,
-  setDesktopComfort,
-  tickDesktopComfort,
   wireLabRuntime
 } from "./system-lab.js";
 
@@ -1976,6 +1975,7 @@ function detectDrift({ state, telemetry, plan = null, desiredPowerPlan = null })
 
 
 export async function captureLiveSensorTelemetry(options = {}) {
+  if (monitorOnly) return null;
   const libreHardwareMonitorLibPath = await findLibreHardwareMonitorLibPath();
   const result = await runPowerShell(
     `
@@ -2164,6 +2164,32 @@ async function findFileBounded(root, fileName, limits) {
   return visit(root, 0);
 }
 
+async function getUserLocalAppDataDirs() {
+  const dirs = [];
+  const seen = new Set();
+  const add = (dir) => {
+    if (!dir) return;
+    const key = dir.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      dirs.push(dir);
+    }
+  };
+  add(process.env.LOCALAPPDATA || "");
+  try {
+    const usersRoot = path.dirname(os.homedir());
+    const entries = await fs.readdir(usersRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (/^(all users|default|default user|public)$/i.test(entry.name)) continue;
+      add(path.join(usersRoot, entry.name, "AppData", "Local"));
+    }
+  } catch {
+    // Ignore unreadable parent profile directories; fall back to current LOCALAPPDATA.
+  }
+  return dirs;
+}
+
 async function findLibreHardwareMonitorLibPath({ force = false } = {}) {
   const now = Date.now();
   if (!force && libreHardwareMonitorLibCache.checkedAt && now - libreHardwareMonitorLibCache.checkedAt < LHM_DISCOVERY_TTL_MS) {
@@ -2177,10 +2203,12 @@ async function findLibreHardwareMonitorLibPath({ force = false } = {}) {
     return configuredPath;
   }
 
-  const localAppData = process.env.LOCALAPPDATA || "";
+  const localAppDataDirs = await getUserLocalAppDataDirs();
   const candidatePaths = [
-    path.join(localAppData, "Microsoft", "WinGet", "Packages", "LibreHardwareMonitor.LibreHardwareMonitor_Microsoft.Winget.Source_8wekyb3d8bbwe", "LibreHardwareMonitorLib.dll"),
-    path.join(localAppData, "Temp", "WinGet", "LibreHardwareMonitorLib.dll"),
+    ...localAppDataDirs.flatMap((dir) => [
+      path.join(dir, "Microsoft", "WinGet", "Packages", "LibreHardwareMonitor.LibreHardwareMonitor_Microsoft.Winget.Source_8wekyb3d8bbwe", "LibreHardwareMonitorLib.dll"),
+      path.join(dir, "Temp", "WinGet", "LibreHardwareMonitorLib.dll")
+    ]),
     path.join(process.env.ProgramFiles || "", "LibreHardwareMonitor", "LibreHardwareMonitorLib.dll"),
     path.join(process.env["ProgramFiles(x86)"] || "", "LibreHardwareMonitor", "LibreHardwareMonitorLib.dll")
   ];
@@ -2192,10 +2220,10 @@ async function findLibreHardwareMonitorLibPath({ force = false } = {}) {
     }
   }
 
-  const roots = [
-    path.join(localAppData, "Microsoft", "WinGet", "Packages"),
-    path.join(localAppData, "Temp", "WinGet")
-  ].filter(Boolean);
+  const roots = localAppDataDirs.flatMap((dir) => [
+    path.join(dir, "Microsoft", "WinGet", "Packages"),
+    path.join(dir, "Temp", "WinGet")
+  ]).filter(Boolean);
   for (const root of roots) {
     if (!(await pathExists(root))) {
       continue;
@@ -2731,7 +2759,25 @@ async function telemetryCaptureErrorFallback(errorTelemetry, priorTelemetry = {}
   });
 }
 
+async function monitorTelemetry() {
+  const cpus = os.cpus();
+  const inventory = await readDevices().catch(() => null);
+  const card = inventory?.gpus[0];
+  return {
+    capturedAt: new Date().toISOString(), host: { name: os.hostname() },
+    system: { cpuName: cpus[0]?.model, logicalProcessors: cpus.length, uptimeHours: os.uptime() / 3600 },
+    gpu: card ? { name: card.name, memoryTotalMB: card.vram ? Math.round(card.vram / 1048576) : null,
+      memoryUsedMB: Number.isFinite(card.used) ? Math.round(card.used / 1048576) : null, utilizationPct: card.load } : null,
+    temperatures: { note: "Advanced sensors unavailable in monitoring mode.", drives: [] },
+    fans: { available: false, rpm: [], controls: [] },
+    power: { activeLine: null, plans: [] },
+    input: { available: false }, network: { adapters: [], latency: [], bandwidthHeavyApps: [] },
+    processes: [], recentEvents: [], gameRuntimes: [], game: { candidates: [] }
+  };
+}
+
 export async function captureTelemetry(options = {}) {
+  if (monitorOnly) return monitorTelemetry();
   const maxAgeMs = Number.isFinite(options.maxAgeMs) ? options.maxAgeMs : TELEMETRY_TTL_MS;
   if (!options.force && telemetryCache.value && Date.now() - telemetryCache.at < maxAgeMs) {
     return telemetryCache.value;
@@ -3079,7 +3125,14 @@ try {
     $lhmRoots = @(
       (Join-Path $env:LOCALAPPDATA 'Microsoft\\WinGet\\Packages'),
       (Join-Path $env:LOCALAPPDATA 'Temp\\WinGet')
-    ) | Where-Object { $_ -and (Test-Path $_) }
+    ) + @(
+      Get-ChildItem -Path 'C:\\Users' -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notin @('All Users','Default','Default User','Public') } |
+        ForEach-Object {
+          Join-Path $_.FullName 'AppData\\Local\\Microsoft\\WinGet\\Packages'
+          Join-Path $_.FullName 'AppData\\Local\\Temp\\WinGet'
+        }
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
     $lhmDll = Get-ChildItem -Path $lhmRoots -Recurse -Filter 'LibreHardwareMonitorLib.dll' -ErrorAction SilentlyContinue |
       Sort-Object FullName |
       Select-Object -First 1
@@ -4051,7 +4104,7 @@ async function readStatusAuxiliary(options = {}) {
   }
 
   const pending = Promise.all([
-    maybeArchiveOldAuditRecords(),
+    monitorOnly ? null : maybeArchiveOldAuditRecords(),
     // Bounded read for the status payload (see compactAuditForStatus): the full-fidelity
     // log stays on disk and is served by /api/audit.
     readAudit({ limit: STATUS_AUDIT_LIMIT }),
@@ -4060,7 +4113,7 @@ async function readStatusAuxiliary(options = {}) {
     readSingleInstanceLock(),
     readPriorityAppSessions(5),
     readContextSessions(5),
-    presentMonStatus(),
+    monitorOnly ? { available: false } : presentMonStatus(),
     listSnapshots(8),
     readReliefStore(),
     readEfficacy(),
@@ -4068,7 +4121,7 @@ async function readStatusAuxiliary(options = {}) {
     readSelfTreatment(),
     readIncidentLearningStore(),
     readMlDecisionLedger(),
-    getDiagnosticTrapStatus()
+    getDiagnosticTrapStatus({ autoExpire: !monitorOnly })
   ]).then(([
     auditArchiveMaintenance,
     audit,
@@ -4223,7 +4276,8 @@ export async function getStatus(options = {}) {
   return {
     app: {
       name: "PC Control Plane",
-      version: "0.8.0",
+      version: "0.9.0-public-preview.1",
+      monitorOnly,
       workspaceRoot
     },
     state,
@@ -5374,7 +5428,6 @@ export function startObserverLoop(intervalMs = Number(process.env.PC_CONTROL_OBS
       const captured = overlayLiveCore(await captureTelemetry());
       // Last-input readings belong to the collecting Windows session.
       const telemetry = interactiveDesktop ? captured : { ...captured, input: null };
-      if (interactiveDesktop) trackObserverTask(tickDesktopComfort(telemetry));
       if (activeFutureIso(observerState.gpuReliefHoldUntil)) {
         telemetry.gpuReliefActive = true;
       } else if (observerState.gpuReliefHoldUntil) {
@@ -6764,9 +6817,6 @@ wireLabRuntime({
 
 // Wave 7 facade re-exports (preserve ./system.js import graph).
 export {
-  desktopComfortPreset
-} from "./desktop-comfort.js";
-export {
   ensureDataDir,
   readJson,
   writeJson,
@@ -6816,8 +6866,6 @@ export {
   normalizeMouseControlRequest,
   labMouseStatus,
   labMouseApply,
-  labMouseRestore,
-  getDesktopComfort,
-  setDesktopComfort
+  labMouseRestore
 } from "./system-lab.js";
 

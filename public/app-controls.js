@@ -13,7 +13,14 @@ import {
   renderDryRunDiff,
   renderMlLearnerPanel,
   openSystemMap,
-  markGame
+  closeSystemMap,
+  markGame,
+  renderV2Panels,
+  hasStoppableActions,
+  renderAudit,
+  renderAuditChips,
+  applyViewMode,
+  renderTables
 } from "./app-shell.js";
 
 export async function doAction(label, callback) {

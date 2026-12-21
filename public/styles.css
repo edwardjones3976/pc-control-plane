@@ -1,29 +1,29 @@
 :root {
   color-scheme: dark;
-  /* Blended palette: dark cockpit base pulled toward neutral gray */
-  --bg-0: #0b1116;
-  --bg-1: #0e151b;
-  --bg-2: #121a21;
-  --panel: #151d25;
-  --panel-2: #1a232c;
-  --panel-3: #202b35;
-  --border: #2a3640;
-  --border-strong: #394a56;
-  --text: #eef4f8;
-  --muted: #9fabb4;
-  --faint: #6f7d88;
-  --green: #54d24b;
-  --green-2: #34b848;
-  --blue: #5ab9ff;
-  --cyan: #4dd6d1;
-  --amber: #f2bf24;
-  --orange: #ff7a31;
-  --red: #ff684c;
-  --purple: #c05ccf;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --shadow: 0 14px 44px rgba(0, 0, 0, 0.3);
-  --inset: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --bg-0: #090f19;
+  --bg-1: #0d1522;
+  --bg-2: #101b2b;
+  --panel: #111e2e;
+  --panel-2: #19293d;
+  --panel-3: #23364d;
+  --border: #293b50;
+  --border-strong: #435c77;
+  --text: #f1f6fc;
+  --muted: #aebfd3;
+  --faint: #94abc3;
+  --green: #5de3af;
+  --green-2: #30c69c;
+  --blue: #83c6ff;
+  --cyan: #63dfea;
+  --amber: #ffce70;
+  --orange: #ff9d65;
+  --red: #ff877e;
+  --purple: #c8a5ff;
+  --accent: var(--cyan);
+  --radius-sm: 9px;
+  --radius-md: 14px;
+  --shadow: 0 6px 18px #02081030;
+  --inset: inset 0 1px 0 #ffffff05;
   --text-xs: 0.75rem;
   --text-sm: 0.8125rem;
   --text-md: 0.875rem;
@@ -39,7 +39,7 @@ body {
   min-height: 100%;
   background: var(--bg-0);
   color: var(--text);
-  font-family: "Segoe UI", "Inter", Arial, sans-serif;
+  font-family: "Segoe UI Variable Text", "Segoe UI", Arial, sans-serif;
   letter-spacing: 0;
 }
 
@@ -107,7 +107,7 @@ svg {
      short (footer stays pinned to the bottom) but grows past it when content
      is tall, so the page scrolls instead of clipping. */
   grid-template-rows: minmax(50px, auto) minmax(auto, 1fr) minmax(28px, auto);
-  background: linear-gradient(160deg, #0a1116 0%, #0e141a 55%, #0a1015 100%);
+  background: radial-gradient(ellipse at 50% 0, #132b42, transparent 54rem), var(--bg-0);
 }
 
 .app-chrome {
@@ -116,10 +116,11 @@ svg {
   gap: 8px;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
-  border-bottom: 1px solid #15232c;
-  background: rgba(7, 15, 20, 0.92);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+  background: radial-gradient(ellipse at 5% 0%, #14425277, transparent 45%),
+              linear-gradient(115deg, #0b1829, #101931 70%, #10182a);
+  box-shadow: inset 0 -1px #46eeef36;
 }
 
 .chrome-left,
@@ -139,28 +140,6 @@ svg {
   font-size: 1rem;
   line-height: 1;
   font-weight: 800;
-}
-
-.chrome-icon,
-.window-button {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: #d9e5ea;
-}
-
-.chrome-icon svg {
-  width: 18px;
-  height: 18px;
-}
-
-.window-button {
-  font-size: 1.125rem;
-  color: #dfe8ec;
 }
 
 .system-map-button {
@@ -184,23 +163,9 @@ svg {
 }
 
 .app-mark {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  color: var(--cyan);
-  background: linear-gradient(135deg, #11323b, #10202a);
-  border: 1px solid #1c4451;
-  border-radius: 50%;
-}
-
-.app-mark svg {
-  width: 28px;
-  height: 28px;
-}
-
-.app-mark circle {
-  stroke: rgba(77, 214, 209, 0.22);
+  width: 38px;
+  height: 38px;
+  filter: drop-shadow(0 3px 9px #1ddcee26);
 }
 
 .service-pill {
@@ -223,17 +188,11 @@ svg {
   box-shadow: 0 0 6px rgba(89, 211, 79, 0.35);
 }
 
-.divider {
-  width: 1px;
-  height: 26px;
-  background: var(--border);
-}
-
 .workspace {
   display: grid;
   grid-template-columns: 258px minmax(0, 1fr) 306px;
-  gap: 8px;
-  padding: 8px 12px 12px;
+  gap: 14px;
+  padding: 14px;
   min-height: 0;
   overflow: visible;
 }
@@ -303,7 +262,7 @@ svg {
   padding: 8px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  background: linear-gradient(180deg, #1b242d, #171f28);
+  background: var(--panel);
   box-shadow: var(--inset);
   text-align: left;
   transition: border-color 120ms ease, background 120ms ease;
@@ -315,7 +274,8 @@ svg {
 
 .mode-card[aria-pressed="true"] {
   border-color: var(--green);
-  box-shadow: 0 0 0 1px rgba(89, 211, 79, 0.25), inset 0 0 22px rgba(89, 211, 79, 0.08);
+  box-shadow: inset 3px 0 var(--green);
+  background: #103338;
 }
 
 .mode-card[data-pending="true"] {
@@ -379,7 +339,7 @@ svg {
 .summary-card,
 .audit-shell {
   border: 1px solid var(--border);
-  background: linear-gradient(180deg, rgba(27, 37, 46, 0.93), rgba(17, 25, 32, 0.95));
+  background: var(--panel);
   box-shadow: var(--shadow), var(--inset);
 }
 
@@ -508,8 +468,8 @@ svg {
 
 .summary-grid {
   display: grid;
-  grid-template-columns: 1.1fr 1.1fr 1fr;
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .summary-card {
@@ -545,8 +505,11 @@ svg {
 
 .card-kicker {
   display: block;
-  color: #d2dee5;
-  font-size: var(--text-md);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: .08em;
   margin-bottom: 7px;
 }
 
@@ -597,7 +560,7 @@ svg {
 
 .segmented-control button {
   min-width: 72px;
-  height: 26px;
+  min-height: 32px;
   padding: 0 10px;
   border: 0;
   border-radius: 4px;
@@ -908,6 +871,7 @@ svg {
   align-items: stretch;
 }
 
+#modePanel[inert] :is(button, input, label) { opacity: .65; }
 .connection-notice {
   display: flex;
   align-items: center;
@@ -938,15 +902,15 @@ svg {
   overflow-wrap: anywhere;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: linear-gradient(180deg, rgba(26, 36, 45, 0.95), rgba(18, 26, 33, 0.95));
+  background: linear-gradient(155deg, color-mix(in srgb, var(--metric-color, var(--blue)) 8%, var(--bg-1)), var(--bg-1) 80%);
   padding: 12px;
   contain: content;
   transition: border-color 220ms ease, box-shadow 220ms ease;
 }
 
 .telemetry-card h3 {
-  margin: 0 0 14px;
-  font-size: 0.75rem;
+  margin: 0 0 12px;
+  font-size: .8125rem;
   line-height: 1;
   font-weight: 750;
   letter-spacing: 0;
@@ -960,7 +924,7 @@ svg {
   margin-top: 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: linear-gradient(180deg, rgba(20, 31, 39, 0.95), rgba(14, 23, 29, 0.95));
+  background: var(--bg-1);
   padding: 12px;
   min-width: 0;
 }
@@ -1006,7 +970,7 @@ svg {
 
 .hardware-profile-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -1014,7 +978,8 @@ svg {
   display: grid;
   gap: 3px;
   min-width: 0;
-  border-left: 2px solid rgba(84, 210, 75, 0.45);
+  align-content: start;
+  border-left: 2px solid var(--border-strong);
   padding: 2px 8px;
 }
 
@@ -1028,11 +993,9 @@ svg {
 
 .hardware-profile-item strong {
   min-width: 0;
-  overflow: hidden;
   color: var(--text);
   font-size: var(--text-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .fan-telemetry-row {
@@ -2598,7 +2561,7 @@ td.allowed .row-action {
   }
 
   .hardware-profile-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .autonomy-loop {
@@ -2776,7 +2739,8 @@ td.allowed .row-action {
   font-size: var(--text-xs);
 }
 
-body[data-view-mode="summary"] .telemetry-section,
+body[data-view-mode="summary"] .telemetry-grid,
+body[data-view-mode="summary"] .fan-telemetry-row,
 body[data-view-mode="summary"] .table-layout {
   display: none;
 }
@@ -2892,3 +2856,100 @@ body[data-view-mode="summary"] .failure-watch-list {
 }
 .game-correct .link-button:hover { opacity: 1; }
 .game-correct .link-button[hidden] { display: none; }
+
+/* Workstation navigation and telemetry hierarchy */
+:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+.skip-link { position: fixed; top: 8px; left: 8px; z-index: 100; padding: 10px; background: var(--panel); color: var(--text); }
+.skip-link:not(:focus) { transform: translateY(-150%); }
+.system-map-button { background: var(--panel); border-color: var(--border); color: var(--text); border-radius: 9px; min-height: 36px; font-weight: 600; text-decoration: none; }
+.system-map-button:hover { color: var(--cyan); border-color: var(--cyan); }
+.modes-jump { display: none; }
+
+.app-chrome h1 { font-size: 1.125rem; letter-spacing: -.025em; }
+.main-stage { gap: 14px; align-content: start; }
+.summary-card > div:last-child { min-width: 0; overflow-wrap: anywhere; }
+.summary-card strong { font-size: 1.16rem; letter-spacing: -.015em; font-weight: 700; }
+.mode-summary strong { color: var(--cyan); }
+.priority-summary strong { color: var(--text); }
+.summary-icon { width: 40px; height: 40px; border-radius: 12px; background: #163336; border-color: #285052; }
+.summary-icon svg { width: 26px; height: 26px; }
+.mode-summary .summary-icon { color: var(--cyan); background: #113044; border-color: #20485f; }
+.telemetry-section > .panel-title-row { flex-wrap: wrap; gap: 8px; }
+.telemetry-card h3 { display: flex; align-items: center; gap: 8px; letter-spacing: .06em; }
+.telemetry-card h3 svg { width: 18px; height: 18px; color: var(--metric-color, var(--blue)); stroke-width: 1.75; }
+.telemetry-value { font-size: clamp(1.45rem,1.45vw,1.9rem); letter-spacing: -.035em; font-weight: 700; }
+.telemetry-card:hover { border-color: var(--border-strong); }
+.telemetry-card .telemetry-detail { margin-top: 12px; }
+.hardware-profile-row { scroll-margin: 12px; overflow-wrap: anywhere; }
+.hardware-profile-row:target { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.hardware-profile-badge.partial, .profile-issues { color: var(--amber); }
+.hardware-profile-badge.cached { color: var(--muted); }
+.hardware-profile-row.has-drift .profile-issues { color: var(--red); }
+.profile-issues { margin-bottom: 12px; font-size: var(--text-sm); line-height: 1.55; }
+.inventory-details { margin-top: 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: var(--text-sm); line-height: 1.55; }
+.inventory-details summary { cursor: pointer; width: fit-content; color: var(--cyan); font-weight: 650; padding-top: 10px; }
+.inventory-details summary:hover { text-decoration: underline; }
+.inventory-details h4 { color: var(--text); margin: 12px 0 4px; }
+.inventory-details p, .inventory-details dl, .inventory-details dd { margin: 0; }
+.inventory-snapshot, .inventory-details dl { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px),1fr)); }
+.inventory-details dl { grid-template-columns: repeat(auto-fit,minmax(min(100%,130px),1fr)); }
+.inventory-details dd { font-variant-numeric: tabular-nums; color: var(--text); }
+@container cockpit (max-width: 1040px) {
+  .workspace { reading-flow: grid-rows; }
+  .main-stage { grid-row: 1; }
+  .modes-jump { display: inline-flex; }
+  .mode-list, .controls-block { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); }
+  .controls-block > :is(h2,.current-mode-box,.power-control-hint) { grid-column: 1/-1; }
+  .controls-block .control-button { margin: 0; height: auto; }
+  .left-rail { scrollbar-gutter: auto; }
+}
+@container cockpit (min-width: 761px) and (max-width: 1040px) {
+  .summary-grid { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .summary-card { padding: 12px; gap: 10px; }
+}
+@container cockpit (max-width: 760px) {
+  .workspace { padding: 8px; }
+  .summary-card { gap: 12px; padding: 10px 12px; }
+  .summary-card .card-kicker { margin-bottom: 3px; }
+  .chrome-right { gap: 6px; }
+  .chrome-right .service-pill { width: 100%; padding-bottom: 4px; }
+  .app-chrome .system-map-button { white-space: normal; padding: 6px 9px; }
+  .hardware-profile-head { flex-wrap: wrap; }
+  .hardware-profile-badge { max-width: 100%; }
+}
+
+/* Device inventory uses the panel width, including desktop zoom and side rails. */
+#deviceOverview { container: devices / inline-size; scroll-margin: 12px; margin-bottom: 16px; color: var(--muted); font-size: .8rem; line-height: 1.45; font-variant-numeric: tabular-nums; }
+#deviceOverview:target { outline: 2px solid var(--cyan); outline-offset: 5px; }
+.device-heading, .device-line, .device-meter { display: flex; align-items: center; justify-content: space-between; gap: 4px 10px; flex-wrap: wrap; }
+.device-heading { margin: 12px 0 8px; font-size: .77rem; }
+.device-heading h3, .device-line h4 { margin: 0; color: var(--text); font-size: .94rem; letter-spacing: -.01em; }
+.device-heading h3 { color: var(--cyan); }
+.device-graphics, .device-volumes { display: grid; gap: 10px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.device-volumes { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.device-drive, .device-gpu { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; background: var(--bg-1); border: 1px solid var(--border); border-radius: 10px; padding: 12px; --device-color: var(--blue); }
+.device-gpu { border-left: 3px solid var(--device-color); background: linear-gradient(115deg,color-mix(in srgb,var(--device-color) 8%,var(--bg-1)),var(--bg-1)); }
+.device-gpu.radeon { --device-color: #ff9394; }
+.device-gpu.geforce { --device-color: #8ae3a0; }
+.device-gpu strong, .device-drive h4 { color: var(--device-color); }
+.device-drive { grid-template-rows: auto 1fr auto auto auto; }
+.device-drive h4 { font-size: 1.05rem; }
+.device-drive strong { color: var(--text); font-weight: 600; font-size: .84rem; }
+.device-meter { margin: 3px 0; font-size: .76rem; }
+.device-meter progress { flex: 1 1 50px; max-width: 100%; height: 7px; appearance: none; background: var(--panel-3); border: 0; border-radius: 8px; }
+.device-meter progress::-webkit-progress-bar { background: var(--panel-3); border-radius: 8px; }
+.device-meter progress::-webkit-progress-value { background: var(--device-color); border-radius: 8px; }
+.device-meter progress::-moz-progress-bar { background: var(--device-color); border-radius: 8px; }
+.device-line small { font-size: .76rem; }
+.device-warning, .near-full { --device-color: var(--amber); color: var(--amber); }
+.device-warning { margin-top: 8px; overflow-wrap: anywhere; }
+@container devices (max-width: 880px) {
+  .device-volumes { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container devices (max-width: 620px) {
+  .device-graphics { grid-template-columns: minmax(0,1fr); }
+}
+@container devices (max-width: 460px) {
+  .device-volumes { grid-template-columns: minmax(0,1fr); }
+}
+@media (forced-colors: active) { .device-meter progress { appearance: auto; } }

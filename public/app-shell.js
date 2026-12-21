@@ -1,10 +1,13 @@
+import { createDeviceView } from "./devices.js";
+import { inventoryMarkup, profileFor } from "./inventory.js";
 import { renderNetworkQuality } from "./network-quality.js";
 import { createRefreshGate, monitoringState, setMarkup } from "./render-state.js";
 import { state, RESTORE_PREVIEW_WINDOW_MS, AUDIT_VISIBLE_PER_DAY, TELEMETRY_STABLE_PAINT_DELAY_MS, modeMeta, protectedRows } from "./app-state.js";
-import { $, icon, fmt, fmtDuration, fmtClock, percent, clampNumber, extractPowerName, powerShort, powerTierFromPlanName, titleSettingLabel, processorBoostLabel, sensorSourceLabel, fanHardwareLabel, elapsedSince, showToast, escapeHtml } from "./app-dom.js";
+import { $, isRendered, icon, fmt, fmtDuration, fmtClock, percent, clampNumber, extractPowerName, powerShort, powerTierFromPlanName, titleSettingLabel, processorBoostLabel, sensorSourceLabel, fanHardwareLabel, elapsedSince, showToast, escapeHtml } from "./app-dom.js";
 import { SESSION_ID, superseded, api } from "./app-session.js";
 import { renderWhy, renderSimulation } from "./app-why.js";
-import { refresh } from "./app-status.js";
+import { refresh, renderConnectionStatus, visualStatusFromTelemetry } from "./app-status.js";
+import { doAction } from "./app-controls.js";
 
 
 // Game-recognition correction.
@@ -186,7 +189,7 @@ export function updateHistory(status) {
   pushHistory("cpu", system.cpuLoadPct);
   pushHistory("ram", system.ramUsedPct);
   pushHistory("gpu", gpu.utilizationPct);
-  pushHistory("vram", gpu.memoryTotalMB ? (gpu.memoryUsedMB / gpu.memoryTotalMB) * 100 : null);
+  pushHistory("vram", gpu.memoryTotalMB && Number.isFinite(gpu.memoryUsedMB) ? (gpu.memoryUsedMB / gpu.memoryTotalMB) * 100 : null);
   pushHistory("power", gpu.powerLimitW ? (gpu.powerDrawW / gpu.powerLimitW) * 100 : null);
 }
 
@@ -270,7 +273,7 @@ export function renderModes() {
       <span class="mode-icon">${icon(meta.icon)}</span>
       <span>
         <strong>${mode.label}</strong>
-        <small>${meta.subtitle}</small>
+        ${mode.id === "overdrive" ? "<small>Above standard limits</small>" : ""}
         <em>${escapeHtml(modeConfidenceLabel(mode.id, status))}</em>
       </span>
     `;
@@ -295,7 +298,7 @@ export function modeConfidenceLabel(modeId, status) {
   const safetyTarget = status?.policy?.failureRemediation?.safetyTargetMode || status?.v2?.failureRemediation?.safetyTargetMode;
   if (safetyTarget === modeId) return "Safety target";
   if (modeId === "overdrive") return "User-only";
-  return "Available";
+  return "";
 }
 
 export function buildTelemetryCards(status) {
@@ -305,7 +308,8 @@ export function buildTelemetryCards(status) {
   const host = status.telemetry?.host || {};
   const needsElevation = host.elevated === false;
   const elevationHint = "Service is not elevated. Start PC Control Plane with Start PC Control Plane.bat and approve UAC to restore full hardware temperature telemetry.";
-  const missingSensorValue = needsElevation ? "elevate" : "n/a";
+  // Keep missing gauges readable ("n/a"); elevation handoff lives in readiness, not the temp value.
+  const missingSensorValue = "n/a";
   const missingSensorTone = needsElevation ? "warn" : "na";
   const cpuTempC = Number.isFinite(system.cpuTempC)
     ? system.cpuTempC
@@ -317,25 +321,31 @@ export function buildTelemetryCards(status) {
           ? temps.systemC
           : null;
   const cpuTempSource = temps.cpuSource || temps.systemSource || null;
-  const cpuTempHint = cpuTempC === null && needsElevation
-    ? elevationHint
-    : temps.note || "CPU temperature needs the service running elevated or a sensor agent (e.g. LibreHardwareMonitor).";
+  const cpuTempHint = temps.cpuNote
+    || (cpuTempC === null && temps.cpuPlaceholderZero
+      ? "CPU die sensor is stuck at 0°C until the elevated LibreHardwareMonitor driver can read Tctl/Tdie. Start with Start PC Control Plane.bat and approve UAC."
+      : null)
+    || (cpuTempC === null && needsElevation ? elevationHint : null)
+    || temps.note
+    || "CPU temperature needs the service running elevated or a sensor agent (e.g. LibreHardwareMonitor).";
   const memoryTempC = Number.isFinite(system.memoryTempC)
     ? system.memoryTempC
     : Number.isFinite(temps.memoryC)
       ? temps.memoryC
       : null;
   const memoryTempSource = temps.memorySource || null;
-  const memoryTempHint = memoryTempC === null && needsElevation
-    ? elevationHint
-    : temps.memoryName
-    ? `Memory temperature source: ${temps.memoryName}.`
-    : "Physical RAM temperature needs memory modules with thermal sensors exposed by LibreHardwareMonitor.";
+  const memoryTempHint = temps.memoryNote
+    || (memoryTempC === null && needsElevation
+      ? "No DIMM sensor readable yet; recheck after starting with the elevated launcher."
+      : null)
+    || (temps.memoryName
+      ? `Memory temperature source: ${temps.memoryName}.`
+      : "Physical RAM temperature needs memory modules with thermal sensors exposed by LibreHardwareMonitor.");
   const gpuMemoryTempC = Number.isFinite(temps.gpuMemoryC) ? temps.gpuMemoryC : null;
   const vramGaugeTempC = gpuMemoryTempC ?? (gpu ? gpu.temperatureC : null);
   const power = status.telemetry?.power || {};
   const activePower = extractPowerName(power.activeLine);
-  const vramPct = gpu?.memoryTotalMB ? (gpu.memoryUsedMB / gpu.memoryTotalMB) * 100 : null;
+  const vramPct = gpu?.memoryTotalMB && Number.isFinite(gpu.memoryUsedMB) ? (gpu.memoryUsedMB / gpu.memoryTotalMB) * 100 : null;
   const powerSystem = status.policy?.powerSystem || {};
   const powerContext = powerSystem.foregroundContention
     ? "Foreground Contention"
@@ -391,7 +401,7 @@ export function buildTelemetryCards(status) {
       label: "GPU",
       color: "#ff7a31",
       value: gpu ? percent(gpu.utilizationPct) : "--",
-      sub: "3D Load",
+      sub: "Busiest engine",
       tempC: gpu ? gpu.temperatureC : null,
       tempLabel: "GPU",
       tempVital: true,
@@ -406,7 +416,7 @@ export function buildTelemetryCards(status) {
       label: "VRAM",
       color: "#c05ccf",
       value: vramPct === null ? "--" : percent(vramPct),
-      sub: gpu ? `${Math.floor(gpu.memoryUsedMB || 0)} / ${Math.floor(gpu.memoryTotalMB || 0)} MB` : "Unavailable",
+      sub: Number.isFinite(gpu?.memoryUsedMB) && gpu.memoryTotalMB ? `${Math.floor(gpu.memoryUsedMB || 0)} / ${Math.floor(gpu.memoryTotalMB || 0)} MB` : "Unavailable",
       tempC: vramGaugeTempC,
       tempLabel: gpuMemoryTempC === null ? "GPU" : "VRAM",
       tempVital: true,
@@ -440,13 +450,14 @@ export function buildTelemetryCards(status) {
       tempSource: temps.storageSource || "SMART",
       tempHint: Number.isFinite(temps.storageC)
         ? "Storage drive temperature is read through SMART."
-        : needsElevation
-          ? elevationHint
-          : "Storage drive temperature needs the service running elevated (read via SMART).",
+        : (temps.storageNote
+          || (needsElevation
+            ? "Drive temperature needs elevated SMART (or LHM storage sensors). Start with the elevated launcher and approve UAC."
+            : "Storage drive temperature needs the service running elevated (read via SMART).")),
       tempMissingValue: missingSensorValue,
       tempMissingTone: missingSensorTone,
       detailValue: Array.isArray(temps.drives) && temps.drives.length ? String(temps.drives.length) : "--",
-      detailLabel: "Drives",
+      detailLabel: "Drive sensors",
       secondValue: temps.storageName ? "SMART" : "--",
       secondLabel: temps.storageName ? "Source" : "—"
     }
@@ -558,6 +569,7 @@ export function fanGaugeHtml(item) {
 export function renderFanTelemetryRow(status) {
   const fans = status.telemetry?.fans || {};
   const items = fanTelemetryItems(fans);
+  if (!items.length && status.app?.monitorOnly) return '<div class="fan-row-header"><h3>Fans</h3><span>Sensors unavailable</span></div>';
   const fanCount = items.filter((item) => item.kind === "speed").length;
   const controlCount = items.filter((item) => item.kind === "intensity").length;
   const summary = items.length
@@ -585,44 +597,17 @@ export function renderFanTelemetryRow(status) {
 // The hardware row is a
 // read-only identity surface. It makes an unexpected CPU/RAM/GPU swap visible
 // without turning firmware, memory, PSU, or driver facts into actuator inputs.
+const renderDevices = createDeviceView(url => api(url), html => setMarkup($("deviceOverview"), html));
+
 export function renderHardwareProfileRow(status) {
-  const profile = status?.hardwareProfile || status?.v2?.hardwareProfile;
-  if (!profile) {
-    return `<div class="hardware-profile-empty">Current hardware profile is unavailable.</div>`;
-  }
-  const expected = profile.expected || {};
-  const cpu = expected.cpu || {};
-  const memory = expected.memory || {};
-  const gpu = expected.gpu || {};
-  const psu = expected.psu || {};
-  const firmware = expected.firmware || {};
-  const drift = profile.status === "drift-detected";
-  const badge = drift ? "Drift detected" : "Verified current";
-  const specs = [
-    ["CPU", cpu.model || "Unknown", `${cpu.cores || "--"} cores / ${cpu.threads || "--"} threads · ${cpu.tjMaxC || "--"} °C ceiling`],
-    ["Memory", `${memory.totalGB || "--"} GB ${memory.type || ""}`.trim(), `${memory.layout || "Layout unavailable"} · ${memory.operatingSpeedMTs || "--"} MT/s`],
-    ["Graphics", gpu.model || "Unknown", `${gpu.memoryGB || "--"} GB · Resizable BAR ${firmware.resizableBar?.status || "unknown"}`],
-    ["Power", `${psu.vendor || ""} ${psu.model || ""}`.trim() || "Unknown", `${psu.capacityW || "--"} W · owner-confirmed`],
-    ["Firmware", `SVM ${firmware.svm?.status || "unknown"}`, `BIOS ${expected.motherboard?.biosVersion || "--"} · ${expected.motherboard?.model || "board unavailable"}`]
-  ];
-  return `
-    <div class="hardware-profile-head">
-      <div>
-        <h3>Current PC Profile</h3>
-        <span>${escapeHtml(profile.summary || "Read-only installed-hardware profile")}</span>
-      </div>
-      <strong class="hardware-profile-badge ${drift ? "drift" : "verified"}">${escapeHtml(badge)}</strong>
-    </div>
-    <div class="hardware-profile-grid">
-      ${specs.map(([label, value, detail]) => `
-        <article class="hardware-profile-item">
-          <small>${escapeHtml(label)}</small>
-          <strong>${escapeHtml(value)}</strong>
-          <span>${escapeHtml(detail)}</span>
-        </article>
-      `).join("")}
-    </div>
-  `;
+  const profile = profileFor(status);
+  const kind = $("serviceStatus").dataset.state;
+  const live = kind === "live" || (status?.app?.monitorOnly && kind === "paused");
+  const reachable = live || $("serviceStatus").dataset.state === "cached";
+  renderDevices(status, reachable, live && !profile.stale);
+  const row = $("hardwareProfileRow");
+  if (!row) return;
+  setMarkup(row, inventoryMarkup(profile, live));
 }
 
 // Power ladder (01-05). Visualizes the adaptive power tier inside the current
@@ -664,7 +649,7 @@ export function renderPowerControls() {
     const lockText = view.lockedMode
       ? `Mode locked to ${view.lockedMode} until unlocked. Applying a different mode moves the lock.`
       : "Mode unlocked.";
-    hint.textContent = `${lockText} Emergency protection can temporarily override the mode or requested power level without clearing your choices.`;
+    hint.textContent = state.status?.app?.monitorOnly ? "" : `${lockText} Emergency protection can temporarily override these settings.`;
   }
   document.querySelectorAll("[data-power-tier]").forEach((button) => {
     const tier = Number(button.dataset.powerTier);
@@ -744,14 +729,14 @@ export function renderPowerLadder(adaptive = {}, bandFirst = {}, actualPlanName 
     const label = `${POWER_TIER_SHORT[t]}: ${selected ? "requested; " : ""}${titleParts.slice(1).join("; ")}`;
     rungs += `<button type="button" class="${cls}${selected ? " requested" : ""}" data-power-tier="${t}" data-mode-id="${escapeHtml(view.modeId || "")}" aria-pressed="${selected}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}"${disabled ? " disabled" : ""}>${t + 1}</button>`;
   }
-  const note = actualTier !== null && targetTier !== null && actualTier !== targetTier
+  const note = status?.app?.monitorOnly ? "Automatic changes paused." : actualTier !== null && targetTier !== null && actualTier !== targetTier
     ? `Converging: Windows is on ${actualLabel}; target is ${targetLabel}. ${guard || adaptive?.reason || "Self-heal is aligning the plan."}`
     : bandFirstActive
     ? "Band-first: moving the level inside the mode before any switch."
     : guard
       ? guard.charAt(0).toUpperCase() + guard.slice(1)
       : "Floating inside the mode band.";
-  const statusWord = powerLadderStatusWord({ aligned, guard, bandFirstActive });
+  const statusWord = status?.app?.monitorOnly ? "Paused" : powerLadderStatusWord({ aligned, guard, bandFirstActive });
   return `
     <div class="power-ladder" title="Actual ${escapeHtml(actualLabel)} · target ${escapeHtml(targetLabel)} · mode band ${floor + 1}-${ceiling + 1}">
       <div class="pl-track" role="group" aria-label="Power levels for the active mode">${rungs}</div>
@@ -759,7 +744,7 @@ export function renderPowerLadder(adaptive = {}, bandFirst = {}, actualPlanName 
         <strong>Windows actual ${escapeHtml(actualLabel)}</strong>
         <span>${aligned ? "target aligned" : `target ${escapeHtml(targetLabel)}`} · band ${floor + 1}-${ceiling + 1}${bandFirstActive ? " · band-first" : ""}</span>
       </div>
-      <div class="pl-selection">${view.requestedTier === null ? "Automatic power control" : `Requested ${escapeHtml(POWER_TIER_SHORT[view.requestedTier])}; saved preference, not Windows readback`}${Number.isInteger(adaptive?.automaticFloor) ? ` / automatic floor ${adaptive.automaticFloor + 1}` : ""}</div>
+      <div class="pl-selection">${view.requestedTier === null ? "Automatic power control" : status?.app?.monitorOnly ? `Saved · ${escapeHtml(POWER_TIER_SHORT[view.requestedTier])}` : `Requested ${escapeHtml(POWER_TIER_SHORT[view.requestedTier])}; saved preference, not Windows readback`}${Number.isInteger(adaptive?.automaticFloor) ? ` · automatic floor ${adaptive.automaticFloor + 1}` : ""}</div>
       <div class="pl-reason" title="${escapeHtml(note)}" aria-label="${escapeHtml(note)}">${escapeHtml(statusWord)}</div>
     </div>
   `;
@@ -1133,18 +1118,26 @@ export function closeSystemMap() {
 export function applyViewMode() {
   const mode = state.viewMode === "summary" ? "summary" : "cockpit";
   document.body.dataset.viewMode = mode;
-  document.querySelectorAll("[data-view-mode]").forEach((button) => {
+  document.querySelectorAll("#viewModeToggle button[data-view-mode]").forEach((button) => {
     const active = button.dataset.viewMode === mode;
     button.setAttribute("aria-pressed", String(active));
     button.classList.toggle("active", active);
   });
 }
 
+const metricPaths = {
+  cpu: "M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3",
+  ram: "M2 5h20v12H2z M5 9v4m4-4v4m6-4v4m4-4v4M5 17v3m4-3v3m6-3v3m4-3v3",
+  gpu: "M2 4v16m0-14h19v11H2m4 0v2h7v-2 M12 11.5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M16 10h2m-2 3h2",
+  vram: "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5M2 17l10 5 10-5",
+  power: "M13 2 4 14h7l-1 8 10-13h-8z",
+  storage: "M3 13h18v7H3z M3 13l3-9h12l3 9M7 16.5h.1m3 0h.1"
+};
+
 export function renderTelemetry(status = null) {
   const sourceStatus = status || visualStatusFromTelemetry(state.visualTelemetry) || state.status;
   const cards = buildTelemetryCards(sourceStatus);
   const root = $("telemetryGrid");
-  const hardwareRow = $("hardwareProfileRow");
   const fanRow = $("fanTelemetryRow");
   const existing = new Map(Array.from(root.children, (node) => [node.dataset.metric, node]));
   cards.forEach((card) => {
@@ -1160,7 +1153,7 @@ export function renderTelemetry(status = null) {
       : "";
     const bottom = ladder || `<div class="sparkline">${sparklineSvg(state.telemetryHistory[card.key] || [], card.color)}</div>`;
     setMarkup(el, `
-      <h3>${card.label}</h3>
+      <h3><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${metricPaths[card.key]}"/></svg>${card.label}</h3>
       <div class="telemetry-value">${card.value}</div>
       <span class="telemetry-label">${card.sub}</span>
       ${tempGaugeHtml(card.tempC, card.tempLabel, { showMissing: card.tempVital, missingHint: card.tempHint, missingValue: card.tempMissingValue, missingTone: card.tempMissingTone, source: card.tempSource })}
@@ -1178,10 +1171,8 @@ export function renderTelemetry(status = null) {
   if (fanRow) {
     setMarkup(fanRow, renderFanTelemetryRow(sourceStatus || {}));
   }
-  if (hardwareRow) {
-    setMarkup(hardwareRow, renderHardwareProfileRow(sourceStatus || {}));
-    hardwareRow.classList.toggle("has-drift", sourceStatus?.hardwareProfile?.status === "drift-detected");
-  }
+  // Keep the recorded inventory independent of interpolated sensor frames.
+  if (!status) renderHardwareProfileRow(state.status);
   const netMeter = $("networkMeter");
   if (netMeter) {
     const kind = $("serviceStatus").dataset.state;
@@ -1244,20 +1235,22 @@ export function renderSummary() {
   $("currentMode").style.color = meta.color;
   $("leftCurrentMode").textContent = mode.label;
   $("leftCurrentMode").style.color = meta.color;
-  $("activeProfile").textContent = `Profile: ${activeProfile}`;
+  $("activeProfile").textContent = activeProfile === mode.label ? "" : `Profile: ${activeProfile}`;
   $("activeProfileFooter").textContent = `Active Profile: ${activeProfile}`;
   $("appVersionFooter").innerHTML = `v${status.app?.version || "0.8.0"} <i></i>`;
   $("modeSince").textContent = elapsedSince(state.modeStartedAt);
-  $("healthText").textContent = health.state;
+  $("healthText").textContent = status.app?.monitorOnly && health.reasons?.[0] === "No active network adapter was detected." ? "Limited" : health.state;
   $("healthText").style.color = healthToneClass(health.tone);
   $("healthIcon").style.color = healthToneClass(health.tone);
-  $("healthReason").textContent = health.reasons?.[0] || "No critical issues";
+  const reason = health.reasons?.[0];
+  $("healthReason").textContent = status.app?.monitorOnly && reason === "No active network adapter was detected."
+    ? "Network data unavailable" : reason || "";
   const game = status.telemetry?.game || null;
   const identified = game?.confirmed || null;
   $("priorityLabel").textContent = identified ? (identified.title || identified.name) : priority.label;
   $("priorityReason").textContent = identified
     ? (identified.reason || "Identified game")
-    : (workloadRunning ? "PID detected • Active" : priority.reason);
+    : (workloadRunning ? "Active" : status.app?.monitorOnly ? "" : priority.reason);
   $("priorityTile").textContent = identified
     ? String(identified.title || identified.name).slice(0, 2).toUpperCase()
     : (workloadRunning ? "HL" : priority.label.slice(0, 2).toUpperCase());
@@ -1271,7 +1264,7 @@ export function renderSummary() {
   $("captureTime").textContent = status.telemetry?.capturedAt
     ? `Last Updated: ${new Date(status.telemetry.capturedAt).toLocaleTimeString()}${staleLabel}${captureDurationLabel}`
     : "Last Updated: --";
-  $("modeActiveChip").textContent = (status.state?.autonomy || "manual-first") === "auto-safe" ? "Auto-Safe" : "Manual";
+  $("modeActiveChip").textContent = status.app?.monitorOnly ? "Paused" : (status.state?.autonomy || "manual-first") === "auto-safe" ? "Auto-Safe" : "Manual";
   renderConnectionStatus();
   $("uptimeFooter").textContent = `System Uptime: ${fmt(status.telemetry?.system?.uptimeHours, " h")}`;
 }
@@ -1867,7 +1860,7 @@ export function renderTables() {
   const visible = state.showAllOffenders ? offenders : offenders.slice(0, 5);
   const offenderRows = visible.length
     ? visible
-    : [{ name: "No unchecked offenders", cpuPct: "--", cpuSeconds: "--", workingSetMB: "--", suggestedAction: "Observe" }];
+    : [{ name: "No flagged processes", cpuPct: "--", cpuSeconds: "--", workingSetMB: "--", suggestedAction: "Observe" }];
 
   $("offenderRows").innerHTML = offenderRows
     .map((process) => {
@@ -1886,6 +1879,7 @@ export function renderTables() {
     })
     .join("");
 
+  $("offenderFooter").hidden = offenders.length <= 5;
   if (offenders.length > 5) {
     $("offenderFooter").innerHTML = `<button id="showAllOffenders" class="table-footer-button" type="button">${state.showAllOffenders ? "Show Top 5" : `Show All (${offenders.length})`}</button>`;
   } else {
@@ -2434,7 +2428,7 @@ export function renderAudit() {
   const windowDays = archive.retentionDays || 6;
   const archiveLabel = archive.ok === false
     ? `Archive paused: ${archive.reason || "G-drive archive unavailable."}`
-    : `Older records archive to ${archive.archiveRoot || "G:\\PC-Control-Plane\\audit"}.`;
+    : `Older records archive to ${archive.archiveRoot || "local storage"}.`;
   if (retention) {
     retention.textContent = `Showing ${entries.length} audit entr${entries.length === 1 ? "y" : "ies"} from the last ${windowDays} days. ${archiveLabel}`;
   }
@@ -2726,7 +2720,7 @@ export function renderEssentialBoxes() {
     essentialRow({
       ok: offenders.length === 0,
       label: "Background Offenders",
-      sub: offenders[0] ? displayProcessName(offenders[0].name) : "No unchecked offenders.",
+      sub: offenders[0] ? displayProcessName(offenders[0].name) : "No flagged processes.",
       value: String(offenders.length)
     })
   ].join("");
